@@ -54,7 +54,6 @@ public:
         m_Thread.join();
         m_Connected = false;
     }
-    bool IsConnected() const { return m_Connected; }
 
     // テスト用: 接続するパイプの名前と、起動コマンドを登録するか
     inline static std::wstring PipePrefix = L"discord-ipc-";

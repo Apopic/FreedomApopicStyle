@@ -86,6 +86,4 @@
     // ---- 選曲・段位選択画面の共通処理 ----
     void SelectSceneEnter();
     void SelectSceneLeave();
-    // 一覧の箱のうち、ポインタの下にあるもの (重なっている場合は中心が近いほう)。なければ -1
-    int HitTestSelectBox(const GraphData& box, float listy, float distance, const PointerState& pt) const;
 #endif // FAS_GAME_MEMBER_DECLARATIONS

@@ -5,7 +5,6 @@
 // Game state and interface: member fragments preserve the original declaration order.
 class Game {
 private:
-    friend struct GameTestAccess;
     // State belongs to the game instance, not to the process.
     _ConfigData Config;
     const _ConfigData DefaultConfig{ _ConfigData::DefaultsTag{} };

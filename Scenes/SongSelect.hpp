@@ -25,6 +25,8 @@
     int SongSelectWrapIndex(int slot) const;
     void UpdateSongSelectAnimation(int now);
     void SetSongSelectBox(int index, int steps = 0);
+    // base の箱が属するジャンル (開いたジャンルの箱ならそれ自身) を閉じる (選曲画面の左右同時押し)
+    void CloseSongSelectGenre(int base);
     bool SelectRandomChartBox();
     int SongSelectTransitionStart = -1;
     bool SongSelectTransitionTarget = false;

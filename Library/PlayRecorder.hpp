@@ -140,7 +140,6 @@ namespace rec {
             return code == 0 && !m_Broken;
         }
         size_t Dropped() const { return m_Dropped; }
-        size_t FrameBytes() const { return m_FrameBytes; }
         VideoWriter() = default;
         VideoWriter(const VideoWriter&) = delete;
         VideoWriter& operator=(const VideoWriter&) = delete;
@@ -188,17 +187,6 @@ namespace rec {
 
     // 映像ファイルと音声ファイルを 1 つの MP4 にまとめる (映像はそのまま。音声は AAC)。audiodelay: 映像より音声が遅れて始まった秒数
     inline bool RunWait(const std::vector<std::wstring>& args);
-    inline bool Mux(const fs::path& ffmpeg, const fs::path& video, const fs::path& audio, double audiodelay, const fs::path& out) {
-        std::vector<std::wstring> args = { ffmpeg.wstring(), L"-y", L"-loglevel", L"error", L"-i", video.wstring() };
-        if (std::abs(audiodelay) > 0.0005) {
-            wchar_t buf[32];
-            swprintf_s(buf, L"%.3f", audiodelay);
-            args.insert(args.end(), { L"-itsoffset", buf });
-        }
-        args.insert(args.end(), { L"-i", audio.wstring(), L"-map", L"0:v:0", L"-map", L"1:a:0", L"-c:v", L"copy", L"-c:a", L"aac", L"-b:a", L"192k",
-            L"-shortest", L"-movflags", L"+faststart", out.wstring() });
-        return RunWait(args);
-    }
 
     inline bool RunWait(const std::vector<std::wstring>& args) {
         PROCESS_INFORMATION pi{};
@@ -305,20 +293,6 @@ namespace rec {
         for (size_t i = 0; i < stereo.size(); ++i) { pcm[i] = (int16_t)std::lround(std::clamp(stereo[i], -1.0f, 1.0f) * 32767.0f); }
         f.write((const char*)pcm.data(), (std::streamsize)(pcm.size() * 2));
         return (bool)f;
-    }
-    // WAV (16bit) の最大の振幅 (0～1)。無音の録音を見分けるため
-    inline float WavPeak(const fs::path& path) {
-        std::ifstream f(path, std::ios::binary);
-        if (!f) { return 0.0f; }
-        f.seekg(44);
-        std::vector<int16_t> buf(1 << 16);
-        int peak = 0;
-        while (f) {
-            f.read((char*)buf.data(), (std::streamsize)(buf.size() * 2));
-            const size_t n = (size_t)f.gcount() / 2;
-            for (size_t i = 0; i < n; ++i) { peak = std::max(peak, std::abs((int)buf[i])); }
-        }
-        return peak / 32768.0f;
     }
 }
 

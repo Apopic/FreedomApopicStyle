@@ -279,27 +279,6 @@
             }
             return PxPrefixCache.emplace(unit, std::move(p)).first->second;
         }
-        double ScrollPx(double notetime, double now, double unit) const {
-            if (BpmEvents.empty()) { return std::trunc(ScrollDistance(notetime, now) * unit); }
-            const size_t cur = SectionAt(now), note = SectionAt(notetime);
-            const size_t next = cur + 1;
-            auto px = [&](double dt, double bpm) { return std::trunc(dt * bpm / 240000.0 * unit); };
-            double x;
-            if (note == 0 || next >= BpmEvents.size() || notetime < BpmEvents[next].Time) {
-                x = px(notetime - now, BpmEvents[note].Value);
-            }
-            else {
-                x = px(BpmEvents[next].Time - now, BpmEvents[cur].Value);
-                if (note > next) { const auto& p = PxPrefix(unit); x += p[note] - p[next]; }
-                x += px(notetime - BpmEvents[note].Time, BpmEvents[note].Value);
-            }
-            if (!DelayEvents.empty() && notetime >= now) {
-                auto lo = std::ranges::lower_bound(DelayEvents, now, {}, &DelayEvent::Time);
-                auto hi = std::ranges::upper_bound(DelayEvents, notetime, {}, &DelayEvent::Time);
-                for (auto it = lo; it < hi; ++it) { x -= px(it->Length, it->Bpm); }
-            }
-            return x;
-        }
         size_t SectionAt(double t) const {
             const ptrdiff_t i = BpmIndex.Find(t);
             return i < 0 ? 0 : (size_t)i;

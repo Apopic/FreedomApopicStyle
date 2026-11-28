@@ -442,6 +442,7 @@ namespace win {
             using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
             if (HMODULE shcore = LoadLibraryW(L"shcore.dll")) {
                 if (auto fn = (GetDpiForMonitorFn)GetProcAddress(shcore, "GetDpiForMonitor")) { UINT dx = 96, dy = 96; if (SUCCEEDED(fn(monitor, 0, &dx, &dy))) { dpi = dx; } }
+                FreeLibrary(shcore);    // 呼ぶたびに読み込み回数が増えないよう解放する
             }
         }
         RECT r{ 0, 0, MulDiv(o.ClientW, (int)dpi, 96), MulDiv(o.ClientH, (int)dpi, 96) };

@@ -429,18 +429,3 @@ void Game::SelectSceneLeave() {
     sys::ShowCursor(!Config.FullScreen);
 #endif
 }
-
-int Game::HitTestSelectBox(const GraphData& box, float listy, float distance, const PointerState& pt) const {
-    int hit = -1;
-    float best = std::numeric_limits<float>::max();
-    for (int i = BoxDataIndex - 6; i < BoxDataIndex + 6; ++i) {
-        if (i < 0 || i >= (int)BoxDatas.size()) { continue; }
-        const float cy = box.Pos.Y + (i - BoxDataIndex) * distance + listy;
-        const UIRect r{ box.Pos.X - box.Size.Width * 0.5f, cy - box.Size.Height * 0.5f, box.Pos.X + box.Size.Width * 0.5f, cy + box.Size.Height * 0.5f };
-        if (r.Contains(pt.X, pt.Y) && std::abs(pt.Y - cy) < best) {
-            best = std::abs(pt.Y - cy);
-            hit = i;
-        }
-    }
-    return hit;
-}

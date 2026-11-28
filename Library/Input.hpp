@@ -242,8 +242,12 @@ public:
         m_Foreground = ForegroundWindow;
         std::promise<bool> ready;
         auto result = ready.get_future();
-        m_Thread = std::thread([this, p = std::move(ready)]() mutable { ThreadMain(std::move(p)); });
-        m_Active = result.get();
+        // スレッドの中の例外で終了しないよう受け止める (準備の知らせが届かなければ使えないものとして扱う)
+        try {
+            m_Thread = std::thread([this, p = std::move(ready)]() mutable { try { ThreadMain(std::move(p)); } catch (...) {} });
+            m_Active = result.get();
+        }
+        catch (...) { m_Active = false; }
         if (!m_Active && m_Thread.joinable()) {
             m_Thread.join();
         }
@@ -494,30 +498,6 @@ public:
 
 class Input {
 
-    struct TouchState {
-        int id;
-        int device;
-        int x, y;
-        bool is_pressed;
-    };
-
-    std::vector<TouchState> GetCurrentTouches() {
-        std::vector<TouchState> current_touches;
-        const int touch_num = sys::TouchCount();
-
-        for (int i = 0; i < touch_num; ++i) {
-            TouchState t{};
-            sys::Touch touch;
-            if (!sys::GetTouch(i, touch)) { continue; }
-            t.x = touch.X; t.y = touch.Y; t.id = (int)touch.Id; t.device = 0;
-            t.is_pressed = false;
-            current_touches.push_back(t);
-        }
-        return current_touches;
-    }
-
-    std::vector<TouchState> prev_touches;
-
     Input() = default;
 
 public:
@@ -525,23 +505,6 @@ public:
     static Input& GetInstance() {
         static Input Instance;
         return Instance;
-    }
-
-    template<typename Func>
-    void GetTouchDatas(const Func& func) {
-
-        std::vector<TouchState> current_touches = GetCurrentTouches();
-
-        for (auto& cur : current_touches) {
-            auto it = std::find_if(prev_touches.begin(), prev_touches.end(),
-                [&](const TouchState& prev) { return prev.id == cur.id; });
-            if (it == prev_touches.end()) {
-                cur.is_pressed = true;
-            }
-        }
-
-        func();
-        prev_touches = std::move(current_touches);
     }
 
 };

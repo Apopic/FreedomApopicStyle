@@ -360,9 +360,6 @@ struct SoundData {
     void SetCurrent(double time) const {
         snd::SetPositionMs(Handle, time + StartMilliseconds);
     }
-    double Current() const {
-        return snd::PositionMs(Handle) - StartMilliseconds;
-    }
 
     int Handle = -1;
 };

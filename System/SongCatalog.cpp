@@ -182,28 +182,26 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         needparse.push_back(i);
     }
 
-    // ワーカーの例外をメインスレッドへ戻す (並列アルゴリズムから直接投げるとterminateする)。
-    std::mutex parseErrorMutex;
-    std::exception_ptr parseError;
+    // 並列アルゴリズムの中から例外を投げると terminate するので、ワーカーの中で受け止める。
+    // 1 つの譜面の読み込みで例外が出ても一覧全体を止めず、その譜面だけ読み込み失敗として扱う (次回も読み直す)
 #ifndef __ANDROID__
     std::for_each(std::execution::par, needparse.begin(), needparse.end(), [&](size_t i) {
 #else
     std::for_each(needparse.begin(), needparse.end(), [&](size_t i) {      // NDK の libc++ には並列アルゴリズムが無い
 #endif
-        try {
         ChartData* chart = items[i].Chart;
-        fs::path path = chart->ChartPath;
+        const fs::path path = chart->ChartPath;
+        try {
+            *chart = ChartData();
+            if (chart->Load(path)) {
+                state[i] = 1;
+                return;
+            }
+        } catch (...) {}
         *chart = ChartData();
-        if (chart->Load(path)) {
-            state[i] = 1;
-        }
-        else {
-            chart->ChartPath = path;
-            state[i] = 2;
-        }
-        } catch(...) { std::lock_guard lock(parseErrorMutex); if(!parseError) parseError=std::current_exception(); }
+        chart->ChartPath = path;
+        state[i] = 2;
         });
-    if(parseError) std::rethrow_exception(parseError);
     for (auto& item : items) {
         item.Chart->FolderGenre = item.FolderGenre;
     }
@@ -742,7 +740,13 @@ void Game::FileImport() {
         return;
     }
 
-    const fs::path ImportRoot = fs::weakly_canonical(ImportFolderPath);
+    // 正規化できないパス (アクセスできないドライブなど) でも例外で止まらないよう、失敗した時は書いたままの形で使う
+    auto canonical = [](const fs::path& path) {
+        std::error_code ec;
+        fs::path result = fs::weakly_canonical(path, ec);
+        return ec ? path.lexically_normal() : result;
+    };
+    const fs::path ImportRoot = canonical(ImportFolderPath);
 
     for (auto&& file : DropFiles) {
         try {
@@ -790,7 +794,7 @@ void Game::FileImport() {
     }
 
     const bool watched = std::ranges::any_of(Config.SongDirectories, [&](const auto& directory) {
-        const auto root = fs::weakly_canonical(ResolveSongDirectory(directory));
+        const auto root = canonical(ResolveSongDirectory(directory));
         const auto relative = ImportRoot.lexically_relative(root);
         return !relative.empty() && *relative.begin() != "..";
     });

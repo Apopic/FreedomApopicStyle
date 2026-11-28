@@ -100,6 +100,38 @@ void Game::UpdateSongSelectAnimation(int now) {
     SongSelectOpenAmount = open * open * (3.0f - 2.0f * open);
 }
 
+// base の箱が属するジャンル (開いたジャンルの箱ならそれ自身) を閉じ、カーソルをそのジャンルの箱へ移す
+void Game::CloseSongSelectGenre(int base) {
+    if (BoxDatas.empty() || !Filter.Empty() || base < 0 || base >= (int)BoxDatas.size()) { return; }
+    BoxData* current = BoxDatas[(size_t)base];
+    BoxData* genreBox = nullptr;
+    if (current->IsGenre() && current->GetGenre()->IsOpen) { genreBox = current; }
+    else {
+        // 直接の親のジャンルを探す
+        auto find = [&](const std::vector<std::unique_ptr<BoxData>>& datas, BoxData* parent, auto& self) -> bool {
+            for (const auto& data : datas) {
+                if (data.get() == current) { genreBox = parent; return true; }
+                if (data->IsGenre() && self(data->GetGenre()->Datas, data.get(), self)) { return true; }
+            }
+            return false;
+        };
+        find(TempBoxDatas, nullptr, find);
+    }
+    if (genreBox == nullptr || !genreBox->GetGenre()->IsOpen) { return; }
+    Skin.Base->SongSelect.SE.Don.Play();
+    genreBox->GetGenre()->IsOpen = false;
+    BoxDatasUpdate();
+    // ジャンルの箱は中身より前にあるので、閉じた後も元の位置より前にある (元の位置は一覧の長さに収める)
+    BoxDataIndex = std::clamp(base, 0, std::max((int)BoxDatas.size() - 1, 0));
+    const auto it = std::ranges::find(BoxDatas, genreBox);
+    if (it == BoxDatas.end()) { BoxDataIndex = std::clamp(BoxDataIndex, 0, std::max((int)BoxDatas.size() - 1, 0)); return; }
+    const int index = (int)(it - BoxDatas.begin());
+    SetSongSelectBox(index, 0);
+    BoxDataIndex = index;
+    DemoSongPlayBlank.Reset();
+    ResetDemoSong();
+}
+
 void Game::SetSongSelectBox(int index, int steps) {
     if (BoxDatas.empty()) { return; }
     const int now = ((int)sys::Ticks());
@@ -448,9 +480,13 @@ void Game::SongSelectProc() {
             }
         }
         };
+    // 左右同時押しでジャンルを閉じる時に、先に押した方で 1 つ動いた分を戻すための記録
+    static int kaMovedFrom = -1;
+    static std::chrono::steady_clock::time_point kaMovedAt{};
     auto KaInputProc = [&](bool direction) {
         if (SongSelectTransitionStart >= 0) { return; }
         Skin.Base->SongSelect.SE.Ka.Play();
+        if (!IsCourseSelect) { kaMovedFrom = BoxDataIndex; kaMovedAt = std::chrono::steady_clock::now(); }
         if (!direction) {
             if (!IsCourseSelect) {
                 SetSongSelectBox(BoxDataIndex - 1, -1);
@@ -558,11 +594,28 @@ void Game::SongSelectProc() {
 #ifndef __ANDROID__
 
     {
-
-        Input::GetInstance().HitKeyesProcess(Config.KaInputLeft, KeyState::Down, [&] { KaInputProc(false); }, Config.KeyHoldProcInterval);
-        Input::GetInstance().HitKeyesProcess(Config.KaInputRight, KeyState::Down, [&] { KaInputProc(true); }, Config.KeyHoldProcInterval);
-        Input::GetInstance().HitKeyesProcess({ VK_UP, VK_LEFT }, KeyState::Down, [&] { KaInputProc(false); }, Config.KeyHoldProcInterval);
-        Input::GetInstance().HitKeyesProcess({ VK_DOWN, VK_RIGHT }, KeyState::Down, [&] { KaInputProc(true); }, Config.KeyHoldProcInterval);
+        // 左右 (左右のカッ・←→) を同時に押すと、今いるジャンル (開いたジャンルの箱、またはその中の曲) を閉じる
+        auto anyHeld = [](const std::vector<int>& keys) {
+            return std::ranges::any_of(keys, [](int k) { return k >= 0 && k < 256 && __gotkeyboardinput[k] != 0; });
+        };
+        std::vector<int> leftKeys = Config.KaInputLeft, rightKeys = Config.KaInputRight;
+        leftKeys.push_back(VK_LEFT);
+        rightKeys.push_back(VK_RIGHT);
+        static bool bothBefore = false;
+        const bool both = anyHeld(leftKeys) && anyHeld(rightKeys);
+        const bool closeGenre = both && !bothBefore && !IsCourseSelect;
+        bothBefore = both;
+        if (closeGenre) {
+            int base = BoxDataIndex;
+            // 先に押した方でこの直前に 1 つ動いていたら、その前の位置で考える
+            if (kaMovedFrom >= 0 && kaMovedFrom < (int)BoxDatas.size() && std::chrono::steady_clock::now() - kaMovedAt < std::chrono::milliseconds(150)) { base = kaMovedFrom; }
+            CloseSongSelectGenre(base);
+        }
+        auto ka = [&](bool direction) { if (!closeGenre) { KaInputProc(direction); } };
+        Input::GetInstance().HitKeyesProcess(Config.KaInputLeft, KeyState::Down, [&] { ka(false); }, Config.KeyHoldProcInterval);
+        Input::GetInstance().HitKeyesProcess(Config.KaInputRight, KeyState::Down, [&] { ka(true); }, Config.KeyHoldProcInterval);
+        Input::GetInstance().HitKeyesProcess({ VK_UP, VK_LEFT }, KeyState::Down, [&] { ka(false); }, Config.KeyHoldProcInterval);
+        Input::GetInstance().HitKeyesProcess({ VK_DOWN, VK_RIGHT }, KeyState::Down, [&] { ka(true); }, Config.KeyHoldProcInterval);
 
         Input::GetInstance().HitKeyesProcess(Config.DonInputLeft, KeyState::Down, DonInputProc);
         Input::GetInstance().HitKeyesProcess(Config.DonInputRight, KeyState::Down, DonInputProc);

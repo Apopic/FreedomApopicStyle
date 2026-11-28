@@ -1942,7 +1942,7 @@ auto Game::EditorGimmicks() -> const std::vector<EditorGimmick>& {
         { "背面停止", "長さ(小節)", "1/1", "疑似停止中に SCROLL 1000 の音符を流し、奥の音符を止めたまま手前を流す" },
         { "背面逆走", "長さ(小節)", "1/1", "逆走中に SCROLL -1 の音符を流す" },
         { "連打背景", "なし (Enter)", "", "1 つ前の小節に黄色連打を重ねる (マイナス #MEASURE 式)" },
-        { "ダミーノーツ (逆走式)", "なし (Enter)", "", "カーソルの小節の音符を、譜面の最後に書いたダミーとして同じ場所に重ねて見せる" },
+        { "ダミーノーツ (逆走式)", "なし (Enter)", "", "カーソルの小節の音符を、譜面の最後に書いたダミーとして同じ場所に重ねて見せる (2 回目からは譜面の最後のずらしを使い回し、ずらしは増やさない)" },
         { "慣性移動", "BPM 時間(小節) 距離(小節) 段数 段ごとの速さの倍率", "200 2/4 4/2 4 1/2", "「BPM の 時間(小節) の長さ」の間に、距離(小節) だけ段数の段に分けて減速しながら進む (例: BPM 200 の 2/4 小節の時間で 4/2 小節ぶん進む)。最後に元の BPM・拍子へ戻す" },
         { "慣性移動 (加速)", "BPM 時間(小節) 距離(小節) 段数 段ごとの速さの倍率", "200 2/4 4/2 4 2", "「BPM の 時間(小節) の長さ」の間に、距離(小節) だけ段数の段に分けて加速しながら進む (例: BPM 200 の 2/4 小節の時間で 4/2 小節ぶん進む)。最後に元の BPM・拍子へ戻す" },
         { "コマ送り (範囲)", "移動距離の倍率", "1", "選んだ範囲を別の小節に分け、音符ごとに「止まる → 次の音符までの距離だけ瞬間移動 (バグ式)」に作り直して、音符が 1 つずつコマ送りで進んで見えるようにする (叩く時刻は変わらない。倍率 1 で元の間隔)" },
@@ -2114,7 +2114,7 @@ std::optional<std::vector<std::string>> Game::EditorBuildGimmick(int index, cons
         }
         if (notes.find_first_not_of('0') == std::string::npos) { return bad("カーソルの小節に音符がありません (ダミーにしたい音符を置いた小節を選んでください)"); }
         place = 2;
-        out = { "#BPMCHANGE " + JiroBpm(-end.Bpm), "#MEASURE " + EditorFracText(-distance, 1), "0,",
+        out = { std::string(EditorDummyShiftMark), "#BPMCHANGE " + JiroBpm(-end.Bpm), "#MEASURE " + EditorFracText(-distance, 1), "0,",
             "#BPMCHANGE " + bpm, "#MEASURE " + EditorFracText(t.Measure.Num, t.Measure.Den), notes + "," };
         break;
     }
@@ -2195,6 +2195,16 @@ void Game::EditorInsertGimmick(int index, const std::string& params) {
         tja::Document block = tja::Document::Parse(views);
         if (block.Courses.empty()) { EditorMessage("ギミックを挿入できません"); return; }
         auto& added = block.Courses.front();
+        // ダミーノーツ: 譜面の最後にもう「ずらし」の小節があれば、新しいずらしは足さず、その後ろの並びに入れる
+        if (index == 15 && added.Measures.size() == 2) {
+            if (const auto result = EditorPlaceDummy(added.Measures[1]); result != 0) {
+                if (result < 0) { return; }     // 入れられない (理由は表示済み)
+                ++Editor.Revision;
+                EditorClamp();
+                EditorMessage("ギミックを挿入しました: " + name + " (譜面の最後のずらしを使い回しました)");
+                return;
+            }
+        }
         if (place == 2) {
             // 最後の小節の後ろ (#END の前の命令より前) に足す
             for (auto& m : added.Measures) { course->Measures.push_back(std::move(m)); }
@@ -2224,6 +2234,100 @@ void Game::EditorInsertGimmick(int index, const std::string& params) {
     if (!hasscroll && index != 2) { course->Header.push_back("#HBSCROLL"); }
     EditorClamp();
     EditorMessage("ギミックを挿入しました: " + name + (!hasscroll && index != 2 ? "  (#HBSCROLL を追加)" : "") + (EditorJiroPreviewEnabled() ? "" : "  ※ 次郎形式再生ボタンで次郎形式の時刻表示に切り替えられます"));
+}
+
+// ダミーノーツを、譜面の最後にあるずらしの小節 (印のコメント付き、または「負の BPM・負の拍子・音符なし」で譜面の小節の頭に
+// ちょうど戻るもの) の後ろの並びに入れる。並びは「ずらしで戻った位置から先の譜面の小節」と 1 対 1 に対応させる。
+// 返り値: 1 = 入れた / 0 = ずらしが無い (新しく足す) / -1 = 入れられない
+int Game::EditorPlaceDummy(tja::Measure dummy) {
+    auto* course = EditorCourse();
+    if (course == nullptr) { return 0; }
+    const int count = (int)course->Measures.size();
+    auto len = [&](int m) { return EditorTimingAt(m).Measure.Value(); };
+    auto dist = [&](int from, int to) { double d = 0; for (int m = from; m < to; ++m) { d += len(m); } return d; };
+    auto noNotes = [&](int m) { return course->Measures[(size_t)m].Notes.empty(); };
+    // ずらしの小節を後ろから探す
+    int shift = -1;
+    for (int m = count - 1; m >= 0 && shift < 0; --m) {
+        if (std::ranges::any_of(course->Measures[(size_t)m].Commands, [](const tja::Command& c) { return c.Text.find(EditorDummyShiftMark) != std::string::npos; })) { shift = m; }
+    }
+    if (shift < 0) {
+        // 印の無い (前の版で入れた) ずらし: 負の BPM・負の拍子・音符なしで、後ろの小節がすべて正の拍子、かつ戻る距離が譜面の小節の頭にちょうど合う
+        for (int m = count - 1; m >= 1; --m) {
+            const auto t = EditorTimingAt(m);
+            if (t.Bpm < 0 && len(m) < 0 && noNotes(m)) {
+                bool tailOk = true;
+                for (int k = m + 1; k < count; ++k) { tailOk = tailOk && len(k) > 0 && EditorTimingAt(k).Bpm > 0; }
+                double d = 0;
+                bool hit = false;
+                for (int a = m - 1; a >= 0 && tailOk; --a) { d += len(a); if (std::abs(d + len(m)) < 1e-9) { hit = true; break; } }
+                if (tailOk && hit) { shift = m; }
+                break;
+            }
+            if (len(m) < 0 || EditorTimingAt(m).Bpm < 0) { break; }
+        }
+    }
+    if (shift < 0) { return 0; }
+    const int b = Editor.CursorMeasure;
+    if (b >= shift) { EditorMessage("ダミーノーツの所 (譜面の最後のずらしより後ろ) では使えません"); return -1; }
+    const double eps = 1e-9;
+    const double back = -len(shift);                       // ずらしで戻る距離
+    const double offset = back - dist(b, shift);           // 並びの頭から見たカーソルの小節の位置
+    const double length = len(b);
+    // 並びの小節 (始まり, 長さ)
+    std::vector<std::pair<double, double>> area;
+    double total = 0;
+    for (int m = shift + 1; m < count; ++m) { area.push_back({ total, len(m) }); total += len(m); }
+    const double bpm = EditorTimingAt(b).Bpm;
+    auto filler = [&](double l) {
+        tja::Measure f;
+        f.Commands.push_back({ 0, 1, "#BPMCHANGE " + JiroBpm(bpm) });
+        f.Commands.push_back({ 0, 1, "#MEASURE " + EditorFracText(l, 1) });
+        return f;
+    };
+    // 並びの後ろに続ける (間は音符の無い小節で埋める)
+    if (offset >= total - eps) {
+        if (offset - total > eps) { course->Measures.push_back(filler(offset - total)); }
+        course->Measures.push_back(std::move(dummy));
+        return 1;
+    }
+    // 並びの前に入れる (ずらしを伸ばす)
+    if (offset + length <= eps) {
+        std::erase_if(course->Measures[(size_t)shift].Commands, [](const tja::Command& c) { return c.Num == 0 && tja::StartsWithKey(c.Text, "#MEASURE"); });
+        course->Measures[(size_t)shift].Commands.push_back({ 0, 1, "#MEASURE " + EditorFracText(-dist(b, shift), 1) });
+        std::vector<tja::Measure> head{ std::move(dummy) };
+        if (-offset - length > eps) { head.push_back(filler(-offset - length)); }
+        course->Measures.insert(course->Measures.begin() + shift + 1, head.begin(), head.end());
+        return 1;
+    }
+    // 同じ位置・同じ長さのダミーの小節がもうあれば、音符を重ねる
+    for (size_t i = 0; i < area.size(); ++i) {
+        if (std::abs(area[i].first - offset) < eps && std::abs(area[i].second - length) < eps) {
+            auto& target = course->Measures[(size_t)shift + 1 + i];
+            for (const auto& n : dummy.Notes) { tja::Document::SetNote(target, n.Num, n.Den, n.Type); }
+            target.Resolution = std::max(target.Resolution, dummy.Resolution);
+            return 1;
+        }
+    }
+    // 音符の無い埋める小節の中に収まれば、その小節を分けて入れる
+    for (size_t i = 0; i < area.size(); ++i) {
+        const int m = shift + 1 + (int)i;
+        const auto [start, l] = area[i];
+        if (!noNotes(m) || offset < start - eps || offset + length > start + l + eps) { continue; }
+        std::vector<tja::Measure> parts;
+        if (offset - start > eps) { parts.push_back(filler(offset - start)); }
+        parts.push_back(std::move(dummy));
+        if (start + l - (offset + length) > eps) { parts.push_back(filler(start + l - (offset + length))); }
+        // 分けた後ろの小節で、元の小節の後ろの拍子・BPM に戻るよう、次の小節の頭に拍子を書く
+        if (m + 1 < count && std::ranges::none_of(course->Measures[(size_t)m + 1].Commands, [](const tja::Command& c) { return c.Num == 0 && tja::StartsWithKey(c.Text, "#MEASURE"); })) {
+            course->Measures[(size_t)m + 1].Commands.insert(course->Measures[(size_t)m + 1].Commands.begin(), { 0, 1, "#MEASURE " + EditorFracText(len(m + 1), 1) });
+        }
+        course->Measures.erase(course->Measures.begin() + m);
+        course->Measures.insert(course->Measures.begin() + m, parts.begin(), parts.end());
+        return 1;
+    }
+    EditorMessage("既にあるダミーノーツと重なるため入れられません (同じ小節なら同じ長さで重ねられます)");
+    return -1;
 }
 
 bool Game::EditorToRational(const EditorFrac& f, int64_t& num, int64_t& den) {

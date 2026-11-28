@@ -225,6 +225,10 @@
     void EditorInsertFrameStep(const std::string& params);
     // 範囲を痙攣させる: 間隔ごとに「速く前へ進む → 振れ幅だけ戻る」に作り直す (音符は元の時刻・元の速さで来ながら震える)
     void EditorInsertConvulsion(const std::string& params);
+    // ダミーノーツのずらしの小節の印 (コメント)。ダミーノーツを足す時は、この小節を使い回して新しいずらしを足さない
+    static constexpr std::string_view EditorDummyShiftMark = "// ダミーノーツのずらし";
+    // ダミーノーツを譜面の最後のずらしの後ろに入れる (1 = 入れた / 0 = ずらしが無い / -1 = 入れられない)
+    int EditorPlaceDummy(tja::Measure dummy);
     // 範囲を別の小節に分けて作り直す (kind 0: コマ送り / 1: 痙攣)
     void EditorRebuildRange(int kind, const std::string& params);
     // 折りたたみを譜面・コースごとに editorfolds.json へ保存・読み込む (エディタを閉じる・コースを切り替える・保存する時に保存)

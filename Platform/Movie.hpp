@@ -25,7 +25,6 @@ namespace gfx {
         // targetMs: 今表示すべき動画の位置 (ミリ秒。負なら開始前)。running: 進めるか (止めると最後のフレームのまま)
         void Sync(double targetMs, bool running);
         const Texture& Frame() const;
-        bool Ended() const;
 
     private:
         struct Impl;

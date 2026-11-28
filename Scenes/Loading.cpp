@@ -89,21 +89,6 @@ void Game::LoadingDraw() {
     txt::DrawFormat((float)(0), (float)(8), gfx::Rgb(255, 255, 255), "ChartLoading...");
 }
 
-double Game::JiroMeasureValue(std::string_view arg) {
-    const std::string text(arg);
-    const char* p = text.c_str();
-    char* end = nullptr;
-    const double num = std::strtod(p, &end);
-    if (end == p || *end != '/') { return 1.0; }
-    const char* q = end + 1;
-    while (*q == ' ' || *q == '	') { ++q; }
-    char* end2 = nullptr;
-    const unsigned long den = std::strtoul(q, &end2, 10);      // %u と同じく符号も受け付ける (負は大きな値になる)
-    if (end2 == q || (unsigned int)den == 0) { return 1.0; }
-    const double ratio = num / (double)(unsigned int)den;
-    return std::isfinite(ratio) && std::abs(ratio) <= 1000000.0 ? ratio : 1.0;
-}
-
 bool Game::RequiresJiroTiming(const std::vector<std::string_view>& lines) {
     for (auto line : lines) {
         line = strtrim(line.substr(0, line.find("//")));

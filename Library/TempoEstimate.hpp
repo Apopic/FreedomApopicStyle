@@ -532,75 +532,6 @@ namespace tempo {
         return onsets;
     }
 
-    // start 秒から始まる小節 (それぞれ beats[m] 拍) の頭の時刻を、音源の打音から 1 小節ずつ求める (戻り値は beats.size() + 1 個)。
-    // 拍の周期は前の小節の 0.6～1.4 倍で探し、表拍と裏拍 (弱め)、次の小節の始めの 2 拍 (弱め) まで使って合わせる。
-    // 打音が少ない小節は前の周期のまま進める
-    inline std::vector<double> TrackMeasureHeads(const float* input, size_t count, int rate, double start, const std::vector<double>& beats, double initialBpm) {
-        std::vector<double> heads;
-        if (!input || rate < 4000 || beats.empty() || !std::isfinite(initialBpm) || initialBpm <= 0 || !std::isfinite(start)) { return heads; }
-        double total = 0;
-        for (double b : beats) { total += std::max(0.0, b); }
-        const auto onsets = DetectOnsets(input, count, rate, start - 0.5, start + total * 60 / initialBpm * 1.6 + 3);
-        std::vector<double> times;
-        for (const auto& o : onsets) { times.push_back(o.Time); }
-        auto bestAt = [&](double t, double radius, double sigma) {
-            double value = 0;
-            for (auto it = std::lower_bound(times.begin(), times.end(), t - radius); it != times.end() && *it <= t + radius; ++it) {
-                const double error = *it - t;
-                value = std::max(value, onsets[(size_t)(it - times.begin())].Weight * std::exp(-0.5 * error * error / (sigma * sigma)));
-            }
-            return value;
-        };
-        double t = start, period = 60 / initialBpm;
-        heads.push_back(t);
-        for (size_t m = 0; m < beats.size(); ++m) {
-            const double b = beats[m];
-            if (!(b > 0)) { heads.push_back(t); continue; }
-            const int n = std::max(1, (int)std::floor(b + 1e-9));
-            const int ahead = m + 1 < beats.size() ? std::min(2, (int)std::floor(beats[m + 1] + 1e-9)) : 0;
-            // 格子の点: (拍の番号, 重み)
-            std::vector<std::pair<double, double>> grid;
-            for (int j = 0; j <= n; ++j) { grid.push_back({ (double)j, 1.0 }); }
-            for (int j = 0; j < n; ++j) { grid.push_back({ j + 0.5, 0.35 }); }
-            for (int j = 1; j <= ahead; ++j) { grid.push_back({ (double)(n + j), 0.5 }); grid.push_back({ n + j - 0.5, 0.2 }); }
-            double weightSum = 0;
-            for (const auto& g : grid) { weightSum += g.second; }
-            double bestScore = 0, bestPeriod = period, bestShift = 0;
-            for (int k = -200; k <= 200; ++k) {
-                const double p = period * (1 + k * 0.002);
-                for (int s = -4; s <= 4; ++s) {
-                    const double shift = s * 0.002;
-                    double score = 0;
-                    for (const auto& [j, w] : grid) { score += w * bestAt(t + shift + j * p, 0.04, 0.012); }
-                    score = score / weightSum * std::exp(-0.5 * std::pow((p / period - 1) / 0.3, 2)) * std::exp(-0.5 * std::pow(shift / 0.008, 2));
-                    if (score > bestScore) { bestScore = score; bestPeriod = p; bestShift = shift; }
-                }
-            }
-            if (bestScore < 0.1) { t += b * period; heads.push_back(t); continue; }
-            // 合った打音の時刻と拍の番号に直線を当てはめて、周期と位置を細かく求める (この小節の表拍・裏拍と次の小節の頭)
-            double sw = 0, sk = 0, st = 0, skk = 0, skt = 0;
-            for (const auto& [j, w] : grid) {
-                if (j > n + 0.01) { continue; }
-                const double at = t + bestShift + j * bestPeriod;
-                for (auto it = std::lower_bound(times.begin(), times.end(), at - 0.025); it != times.end() && *it <= at + 0.025; ++it) {
-                    const double error = *it - at;
-                    const double v = w * onsets[(size_t)(it - times.begin())].Weight * std::exp(-0.5 * error * error / (0.012 * 0.012));
-                    sw += v; sk += v * j; st += v * *it; skk += v * j * j; skt += v * j * *it;
-                }
-            }
-            double fitted = bestPeriod, origin = t + bestShift;
-            const double denominator = sw * skk - sk * sk;
-            if (sw > 0 && denominator > 1e-9) {
-                const double p = (sw * skt - sk * st) / denominator, o = (st - p * sk) / sw;
-                if (p > bestPeriod * 0.95 && p < bestPeriod * 1.05 && std::abs(o - t) < 0.02) { fitted = p; origin = o; }
-            }
-            period = fitted;
-            t = origin + b * period;
-            heads.push_back(t);
-        }
-        return heads;
-    }
-
     // 小節ごとの拍の頭の時刻 (0, 1, … 拍目と小節の終わり)。1 拍ずつ追う:
     //   次の 4 拍 (と裏拍) の格子が打音に合う周期を、前の拍の 0.6～1.6 倍で探し (小節の途中のテンポの変化も拾う)、
     //   次の拍の頭は予想の位置の近くに強い打音があればそこに合わせる (位置のずれが積み重ならない)。打音が無い所は前の周期のまま進める
@@ -677,11 +608,4 @@ namespace tempo {
         return out;
     }
 
-    // 小節ごとの BPM (TrackMeasureHeads の頭の間隔から)
-    inline std::vector<double> TrackMeasureBpms(const float* input, size_t count, int rate, double start, const std::vector<double>& beats, double initialBpm) {
-        const auto heads = TrackMeasureHeads(input, count, rate, start, beats, initialBpm);
-        std::vector<double> out;
-        for (size_t m = 0; m + 1 < heads.size(); ++m) { out.push_back(heads[m + 1] > heads[m] ? beats[m] * 60 / (heads[m + 1] - heads[m]) : initialBpm); }
-        return out;
-    }
 }

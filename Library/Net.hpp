@@ -723,7 +723,6 @@ namespace fasnet {
 
         bool IsStarted() const { return m_Started; }
         bool IsAlive() const { return m_Started && m_Alive; }
-        bool IsSecured() const { return m_Secured; }
 
         // bulk: 楽曲データなどの大きな送信。通常のメッセージ (打撃・Ping など) を先に送る
         void Send(Msg type, std::vector<uint8_t> payload = {}, bool bulk = false) {
@@ -756,19 +755,6 @@ namespace fasnet {
         size_t PendingBulkBytes() {
             std::lock_guard<std::mutex> lock(m_SendMutex);
             return m_BulkBytes;
-        }
-
-        // 送信キューが空になるまで待ってから閉じる (Reject などを確実に届けるため)
-        void FlushAndClose(std::chrono::milliseconds timeout) {
-            const auto limit = std::chrono::steady_clock::now() + timeout;
-            while (IsAlive() && std::chrono::steady_clock::now() < limit) {
-                {
-                    std::lock_guard<std::mutex> lock(m_SendMutex);
-                    if (m_SendQueue.empty() && m_BulkQueue.empty() && !m_Sending) { break; }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-            Close();
         }
 
         void Close() {

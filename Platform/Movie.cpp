@@ -146,7 +146,11 @@ namespace gfx {
         std::smatch m;
         if (!std::regex_search(info, m, std::regex(R"(Video:.*?(\d{2,5})x(\d{2,5}))"))) { return false; }
         P->SrcW = std::stoi(m[1]); P->SrcH = std::stoi(m[2]);
-        if (std::regex_search(info, m, std::regex(R"(([\d.]+) fps)"))) { P->Fps = std::max(1.0, std::stod(m[1])); }
+        // "29.97 fps" の数 (読めない書き方でも例外にしない)
+        if (std::regex_search(info, m, std::regex(R"(([\d.]+) fps)"))) {
+            const double fps = std::strtod(m[1].str().c_str(), nullptr);
+            P->Fps = std::isfinite(fps) ? std::max(1.0, fps) : P->Fps;
+        }
         const double scale = P->SrcW > MaxWidth ? (double)MaxWidth / P->SrcW : 1.0;
         P->W = std::max(2, (int)std::lround(P->SrcW * scale) & ~1);
         P->H = std::max(2, (int)std::lround(P->SrcH * scale) & ~1);
@@ -172,7 +176,6 @@ namespace gfx {
     bool Movie::IsOpen() const { return (bool)P->Tex; }
     float Movie::Width() const { return (float)P->SrcW; }
     float Movie::Height() const { return (float)P->SrcH; }
-    bool Movie::Ended() const { return P->End; }
     const Texture& Movie::Frame() const { return P->Tex; }
 
     void Movie::Sync(double targetMs, bool running) {
