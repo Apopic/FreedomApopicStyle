@@ -150,6 +150,8 @@
             PxPrefixCache.clear();
             JiroPxPrefixCache.clear();
             JiroDelayPrefixCache.clear();
+            ResetJiroMemo();
+            DelayPxPrefixCache.clear();
             NoteScroll.clear();
             NoteScrollDirty = true;
             SongData.Delete();
@@ -250,6 +252,8 @@
             PxPrefixCache.clear();
             JiroPxPrefixCache.clear();
             JiroDelayPrefixCache.clear();
+            ResetJiroMemo();
+            DelayPxPrefixCache.clear();
             NoteScrollDirty = true;
 
             BpmIndex.Assign(BpmEvents.size(), [&](size_t i) { return BpmEvents[i].Time; });
@@ -327,6 +331,12 @@
             size_t DelayHi = 0;         // upper_bound(DelayEvents, 音符の時刻)
             double JiroBpm = 0;         // JiroBpmAt(音符の時刻)
             double JiroScroll[3]{};     // JiroScrollAt(音符の時刻, 分岐)
+            // 次郎形式の位置のうち、音符ごとに変わらない部分 (1 小節の px・SCROLL ごと。値が変わったら作り直す)
+            //   JiroPx    = 区間の累積 px [音符の区間] + 区間の頭から音符までの px
+            //   JiroDelay = #DELAY で寄せる px の累積 [音符より前の #DELAY の数]
+            double JiroPxUnit = std::numeric_limits<double>::quiet_NaN(), JiroPxScroll = std::numeric_limits<double>::quiet_NaN();
+            double JiroDelayUnit = std::numeric_limits<double>::quiet_NaN(), JiroDelayScroll = std::numeric_limits<double>::quiet_NaN();
+            uint32_t JiroPx = 0, JiroDelay = 0;
         };
         std::vector<NoteScrollCache> NoteScroll;
         bool NoteScrollDirty = true;
@@ -342,6 +352,7 @@
                     c.DelayHi = (size_t)(std::ranges::upper_bound(DelayEvents, t, {}, &DelayEvent::Time) - DelayEvents.begin());
                     c.JiroBpm = JiroBpmAt(t);
                     for (int lane = 0; lane < 3; ++lane) { c.JiroScroll[lane] = JiroScrollAt(t, JiroBranchOf(lane)); }
+                    c.JiroPxUnit = c.JiroPxScroll = c.JiroDelayUnit = c.JiroDelayScroll = std::numeric_limits<double>::quiet_NaN();
                 }
             }
             const size_t i = (size_t)(&n - RawNoteDatas.data());
@@ -396,11 +407,30 @@
                 if (c.Section > f.Next) { const auto& p = PxPrefix(unit); x += p[c.Section] - p[f.Next]; }
                 x += px(t - BpmEvents[c.Section].Time, BpmEvents[c.Section].Value);
             }
-            if (t >= now) { for (size_t k = f.DelayLo; k < c.DelayHi; ++k) { x -= px(DelayEvents[k].Length, DelayEvents[k].Bpm); } }
+            if (t >= now && f.DelayLo < c.DelayHi) {
+                // #DELAY で寄せる px の累積 (各 #DELAY を切り捨ててから足した値。整数なので足す順番を変えても同じ)
+                const auto& d = DelayPxPrefix(unit);
+                if (!d.empty()) { x -= d[std::min(c.DelayHi, DelayEvents.size())] - d[f.DelayLo]; }
+                else { for (size_t k = f.DelayLo; k < c.DelayHi; ++k) { x -= px(DelayEvents[k].Length, DelayEvents[k].Bpm); } }
+            }
             const bool direct = c.Section == 0 || f.Next >= BpmEvents.size() || t < BpmEvents[f.Next].Time;
             const double moving = direct ? (t - now) * BpmEvents[c.Section].Value / 240000.0 * unit :
                 (BpmEvents[f.Next].Time - now) * BpmEvents[f.Cur].Value / 240000.0 * unit;
             return x + (std::isfinite(moving) ? moving - std::trunc(moving) : 0.0);
+        }
+
+        // ScrollPxFast の #DELAY の累積 px (1 小節の px ごと)。値が大きすぎて double の整数で正確に足せない時は空 (1 つずつ引く)
+        mutable std::unordered_map<double, std::vector<double>> DelayPxPrefixCache;
+        const std::vector<double>& DelayPxPrefix(double unit) const {
+            if (auto it = DelayPxPrefixCache.find(unit); it != DelayPxPrefixCache.end()) { return it->second; }
+            if (DelayPxPrefixCache.size() > 64) { DelayPxPrefixCache.clear(); }
+            std::vector<double> p(DelayEvents.size() + 1, 0.0);
+            for (size_t k = 0; k < DelayEvents.size(); ++k) {
+                const double v = std::trunc(DelayEvents[k].Length * DelayEvents[k].Bpm / 240000.0 * unit);
+                p[k + 1] = p[k] + v;
+                if (!std::isfinite(v) || std::abs(p[k + 1]) > 4.0e15) { p.clear(); break; }
+            }
+            return DelayPxPrefixCache.emplace(unit, std::move(p)).first->second;
         }
 
         // ---- 次郎と同じ整数の位置 ----
@@ -431,6 +461,27 @@
             }
             return JiroPxPrefixCache.emplace(key, std::move(p)).first->second;
         }
+        // 前計算の表を引く (上限を超えて作れない時は nullptr)。直前と同じ 1 小節の px・SCROLL なら std::map を引かない
+        mutable const std::vector<uint32_t>* JiroPxMemo = nullptr;
+        mutable double JiroPxMemoUnit = std::numeric_limits<double>::quiet_NaN(), JiroPxMemoScroll = std::numeric_limits<double>::quiet_NaN();
+        const std::vector<uint32_t>* JiroPxPrefixIfAllowed(double unit, double scroll) const {
+            if (JiroPxMemo != nullptr && JiroPxMemoUnit == unit && JiroPxMemoScroll == scroll) { return JiroPxMemo; }
+            // キャッシュ全消去による毎フレームの再構築を避ける。32 MiB を超える分は呼ぶ側で必要区間だけ計算する
+            if (!JiroPxPrefixCache.contains({ unit, scroll }) && (JiroPxPrefixCache.size() + 1) * (BpmEvents.size() + 1) > 8 * 1024 * 1024) { return nullptr; }
+            JiroPxMemo = &JiroPxPrefix(unit, scroll);
+            JiroPxMemoUnit = unit; JiroPxMemoScroll = scroll;
+            return JiroPxMemo;
+        }
+        mutable const std::vector<uint32_t>* JiroDelayMemo = nullptr;
+        mutable double JiroDelayMemoUnit = std::numeric_limits<double>::quiet_NaN(), JiroDelayMemoScroll = std::numeric_limits<double>::quiet_NaN();
+        const std::vector<uint32_t>* JiroDelayPrefixIfAllowed(double unit, double scroll) const {
+            if (JiroDelayMemo != nullptr && JiroDelayMemoUnit == unit && JiroDelayMemoScroll == scroll) { return JiroDelayMemo; }
+            if (!JiroDelayPrefixCache.contains({ unit, scroll }) && (JiroDelayPrefixCache.size() + 1) * (DelayEvents.size() + 1) > 8 * 1024 * 1024) { return nullptr; }
+            JiroDelayMemo = &JiroDelayPrefix(unit, scroll);
+            JiroDelayMemoUnit = unit; JiroDelayMemoScroll = scroll;
+            return JiroDelayMemo;
+        }
+        void ResetJiroMemo() const { JiroPxMemo = nullptr; JiroDelayMemo = nullptr; }
         // 正の #DELAY で寄せる距離の累積 (32 bit で回り込む)。音符ごとに #DELAY を 1 つずつ引くと 音符数 × #DELAY 数 になるので前計算する
         mutable std::map<std::pair<double, double>, std::vector<uint32_t>> JiroDelayPrefixCache;
         const std::vector<uint32_t>& JiroDelayPrefix(double unit, double scroll) const {
@@ -446,7 +497,10 @@
         double JiroScrollPx(const NoteData& n, const ScrollFrame& f, double unit, double scroll, bool hb) {
             const double t = JiroIntTime(n.AbsTime), now = JiroIntTime(f.Now);
             if (BpmEvents.empty()) { return JiroTimeToPx(t - now, NowBPM, unit, scroll); }
-            const auto& c = NoteScrollOf(n);
+            NoteScrollOf(n);
+            const size_t index = (size_t)(&n - RawNoteDatas.data());
+            if (index >= NoteScroll.size()) { return 0.0; }
+            auto& c = NoteScroll[index];
             const size_t next = f.Next;
             uint32_t x;
             if (!hb || c.Section == 0 || next >= BpmEvents.size() || t < JiroIntTime(BpmEvents[next].Time)) {
@@ -454,28 +508,32 @@
             }
             else {
                 x = (uint32_t)JiroTimeToPx(JiroIntTime(BpmEvents[next].Time) - now, BpmEvents[f.Cur].Value, unit, scroll);
-                if (c.Section > next) {
-                    // キャッシュ全消去による毎フレームの再構築を避ける。32 MiB を超える分は必要区間だけ計算する。
-                    const auto key = std::make_pair(unit, scroll);
-                    if (JiroPxPrefixCache.contains(key) ||
-                        (JiroPxPrefixCache.size() + 1) * (BpmEvents.size() + 1) <= 8 * 1024 * 1024) {
-                        const auto& p = JiroPxPrefix(unit, scroll); x += p[c.Section] - p[next];
+                // 区間の頭から音符までの px (音符ごとに変わらない)
+                auto tail = [&] { return (uint32_t)JiroTimeToPx(t - JiroIntTime(BpmEvents[c.Section].Time), BpmEvents[c.Section].Value, unit, scroll); };
+                if (const auto* p = JiroPxPrefixIfAllowed(unit, scroll)) {
+                    // p[区間] + tail を音符ごとに覚えておき、毎フレームは p[次の区間] を引くだけにする
+                    if (!(c.JiroPxUnit == unit && c.JiroPxScroll == scroll)) {
+                        c.JiroPx = (*p)[c.Section] + tail();
+                        c.JiroPxUnit = unit; c.JiroPxScroll = scroll;
                     }
-                    else {
-                        for (size_t k = next; k < c.Section; ++k) {
-                            x += (uint32_t)JiroTimeToPx(JiroIntTime(BpmEvents[k + 1].Time) - JiroIntTime(BpmEvents[k].Time), BpmEvents[k].Value, unit, scroll);
-                        }
-                    }
+                    x += c.JiroPx - (c.Section > next ? (*p)[next] : (*p)[c.Section]);
                 }
-                x += (uint32_t)JiroTimeToPx(t - JiroIntTime(BpmEvents[c.Section].Time), BpmEvents[c.Section].Value, unit, scroll);
+                else {
+                    for (size_t k = next; k < c.Section; ++k) {
+                        x += (uint32_t)JiroTimeToPx(JiroIntTime(BpmEvents[k + 1].Time) - JiroIntTime(BpmEvents[k].Time), BpmEvents[k].Value, unit, scroll);
+                    }
+                    x += tail();
+                }
             }
             if (hb) {
                 const size_t hi = std::min(c.DelayHi, DelayEvents.size());
                 if (f.DelayLo < hi) {
-                    const auto key = std::make_pair(unit, scroll);
-                    if (JiroDelayPrefixCache.contains(key) ||
-                        (JiroDelayPrefixCache.size() + 1) * (DelayEvents.size() + 1) <= 8 * 1024 * 1024) {
-                        const auto& d = JiroDelayPrefix(unit, scroll); x -= d[hi] - d[f.DelayLo];
+                    if (const auto* d = JiroDelayPrefixIfAllowed(unit, scroll)) {
+                        if (!(c.JiroDelayUnit == unit && c.JiroDelayScroll == scroll)) {
+                            c.JiroDelay = (*d)[hi];
+                            c.JiroDelayUnit = unit; c.JiroDelayScroll = scroll;
+                        }
+                        x -= c.JiroDelay - (*d)[f.DelayLo];
                     }
                     else {
                         for (size_t k = f.DelayLo; k < hi; ++k) {

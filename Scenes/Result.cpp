@@ -262,16 +262,20 @@ void Game::ResultProc() {
 
     auto BackInputProc = [&] {
         if (!IsMulti) {
+            Skin.Base->SongSelect.SE.Don.Play();
             NowScene = PrevScene;
         }
         else if (IsHost()) {
+            Skin.Base->SongSelect.SE.Don.Play();
             // 全員を待機室へ戻す (RoomState を受け取ると各自が待機室へ移動する)
             Online.Net.Send(fasnet::Msg::ReturnLobby);
         }
         };
 
 #ifndef __ANDROID__
+    // Enter・Esc で戻る (戻る時はドンを鳴らす)
     Input::GetInstance().HitKeyProcess(VK_RETURN, KeyState::Down, BackInputProc);
+    if (NowScene == Scene::Result) { Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, BackInputProc); }
 #else
     Touch.Process(TouchType::Other, BackInputProc, Skin.Base->Result.Image.Back);
 #endif

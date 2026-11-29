@@ -770,7 +770,10 @@ void Game::PlayingDraw() {
                 }
             }
             else {
-                distance = Chart.ScrollDistanceFast(data, scrollframe) * 1000.0;     // 通常と同じ単位 (ms × BPM / 240)
+                // 次郎形式の HBSCROLL では横の位置は JiroScrollPx で求めるので、距離は縦 (Scrolli) にしか使わない。縦が無い音符は求めない
+                if (!(Config.JiroChartMode && !BMScroll && data.Scrolli == 0)) {
+                    distance = Chart.ScrollDistanceFast(data, scrollframe) * 1000.0;     // 通常と同じ単位 (ms × BPM / 240)
+                }
                 if (Config.JiroChartMode && !BMScroll) {
                     const BranchType branch = data.IsBranch == BranchType::Null || data.IsBranch == BranchType::NotDisplay ? Chart.NowBranchFlag : data.IsBranch;
                     scroll = Chart.NoteScrollOf(data).JiroScroll[PlayData::JiroLaneOf(branch)] * Config.ChartSpeed;
