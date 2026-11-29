@@ -22,17 +22,23 @@
         std::chrono::steady_clock::time_point Last = std::chrono::steady_clock::now();
         double Rate = 0;
         double LastMaxGapMs = 0;
-        void Tick() {
+        // 遅れたフレーム: 間隔が目標の 1 フレーム (periodms) の 1.5 倍を超えた回数 (目標が無い時は数えない)
+        int Drops = 0, LastDrops = 0;
+        void Tick(double periodms = 0) {
             const auto now = std::chrono::steady_clock::now();
-            MaxGapMs = std::max(MaxGapMs, std::chrono::duration<double, std::milli>(now - Last).count());
+            const double gap = std::chrono::duration<double, std::milli>(now - Last).count();
+            MaxGapMs = std::max(MaxGapMs, gap);
+            if (periodms > 0 && gap > periodms * 1.5) { ++Drops; }
             Last = now;
             ++Count;
             const double elapsed = std::chrono::duration<double>(now - WindowStart).count();
             if (elapsed >= 0.5) {
                 Rate = Count / elapsed;
                 LastMaxGapMs = MaxGapMs;
+                LastDrops = Drops;
                 Count = 0;
                 MaxGapMs = 0;
+                Drops = 0;
                 WindowStart = now;
             }
         }

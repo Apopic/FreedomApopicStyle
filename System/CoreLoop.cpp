@@ -116,7 +116,10 @@ void Game::UpdateSceneFade() {
 
 void Game::Draw() {
 
-    FpsCounter.Tick();
+    // 目標の 1 フレームの長さ: 垂直同期ならリフレッシュレート、FPS の上限があればその値 (上限なしは数えない)
+    const double framePeriod = Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
+        : Config.FrameRate > 0 ? 1000.0 / Config.FrameRate : 0.0;
+    FpsCounter.Tick(framePeriod);
     BackFPS = FpsCounter.Rate;
     FPSTimer.Start();
     DrawTimer.Start();
@@ -247,10 +250,10 @@ void Game::Draw() {
         std::string renderer = gfx::BackendName();
         std::ranges::transform(renderer, renderer.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
         if (NowScene == Scene::Playing) {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
+            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
         }
         else {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription());
+            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription());
         }
     }
     if (NowScene == Scene::Playing) { DrawPlayingBlackout(); }
