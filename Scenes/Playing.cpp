@@ -834,9 +834,12 @@ void Game::PlayingDraw() {
         // 描画する音符: 通常のスクロールでは、終わった先頭部分 (ScanStart より前) は画面の左へ抜けているので飛ばす
         // (次郎形式・BM/HBSCROLL は逆走などで戻ってくることがあるので全部見る)
         const bool simplescroll = !Config.JiroChartMode && Chart.ScrollType == ScrollType::Normal;
-        const std::span<NoteData> drawnotes = simplescroll ? Chart.ActiveNotes() : std::span<NoteData>(Chart.RawNoteDatas);
         // 画面の外の判定に使う余白 (大音符の大きさ + 分岐のレーンの高さ)
         const float cullmargin = Skin.Base->Playing.Image.Note.Size.Width + Skin.Base->Playing.Image.Lane.Size.Height * 2.0f;
+        // 通常のスクロールでは、画面の右端より確実に右にある後ろの音符は位置を計算しない (逆走・縦スクロールの無い譜面だけ)
+        const std::span<NoteData> drawnotes = simplescroll
+            ? Chart.DrawableNotes(NowTime, NoteOrigin.X, Skin.Base->Playing.Config.LaneExtendRate, Skin.SimulationRect.Right + cullmargin)
+            : std::span<NoteData>(Chart.RawNoteDatas);
         // osu! 譜面では先に全小節線を描く。通常 TJA の重ね順は維持する。
         for (int pass = 0; pass < (Chart.IsOsuChart ? 2 : 1); ++pass)
         for (auto&& data : drawnotes | std::ranges::views::reverse) {

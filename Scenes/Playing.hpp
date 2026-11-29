@@ -141,7 +141,8 @@
                 Judge[0].Rolls.Init();
             }
             RawNoteDatas.clear();
-            NotesTimeOrdered = false;
+            SuffixMinTime.clear();
+            SuffixMinSpeed.clear();
             BranchDatas.clear();
             BpmEvents.clear();
             DelayEvents.clear();
@@ -637,10 +638,26 @@
         // 演奏中の音符の走査は、終わった先頭部分を飛ばす (毎フレーム・打撃ごとの全件走査を避ける)。
         // 音符は分岐ごとに並ぶため時刻順ではないので、先頭から「確実に終わった」音符だけを進める
         size_t ScanStart = 0;
-        bool NotesTimeOrdered = false;
+        // SuffixMinTime[i] = 書かれた順で i 番目より後ろの音符の時刻の最小 (末尾は +∞)。譜面分岐で時刻順に並んでいなくても、
+        // 「ここから後ろはどれも cutoff より後」の位置を二分探索で求められる (時刻順なら音符の時刻そのもの)
+        std::vector<double> SuffixMinTime;
+        // SuffixMinSpeed[i] = i 番目より後ろの「BPM × SCROLL」の最小。描画の打ち切りに使う (使えない譜面では空)
+        std::vector<double> SuffixMinSpeed;
         void PrepareJudgementWindow() {
-            NotesTimeOrdered = std::ranges::all_of(RawNoteDatas, [](const NoteData& n) { return std::isfinite(n.AbsTime); })
-                && std::is_sorted(RawNoteDatas.begin(), RawNoteDatas.end(), [](const NoteData& a, const NoteData& b) { return a.AbsTime < b.AbsTime; });
+            const size_t count = RawNoteDatas.size();
+            SuffixMinTime.clear();
+            SuffixMinSpeed.clear();
+            if (!std::ranges::all_of(RawNoteDatas, [](const NoteData& n) { return std::isfinite(n.AbsTime); })) { return; }
+            SuffixMinTime.assign(count + 1, std::numeric_limits<double>::infinity());
+            for (size_t i = count; i-- > 0;) { SuffixMinTime[i] = std::min(RawNoteDatas[i].AbsTime, SuffixMinTime[i + 1]); }
+            // 描画の打ち切りは、どの音符も正の BPM・正の SCROLL で縦に流れない時だけ (逆走・縦スクロールの譜面では使わない)
+            const bool forward = std::ranges::all_of(RawNoteDatas, [](const NoteData& n) {
+                return std::isfinite(n.BPM) && n.BPM > 0 && std::isfinite(n.Scroll) && n.Scroll > 0 && n.Scrolli == 0;
+            });
+            if (forward) {
+                SuffixMinSpeed.assign(count + 1, std::numeric_limits<double>::infinity());
+                for (size_t i = count; i-- > 0;) { SuffixMinSpeed[i] = std::min(RawNoteDatas[i].BPM * RawNoteDatas[i].Scroll, SuffixMinSpeed[i + 1]); }
+            }
         }
         double ScanTime = -std::numeric_limits<double>::infinity();
         static constexpr double ScanMargin = 2000.0;   // 判定・連打の終わりからこれだけ過ぎた音符は処理しない
@@ -659,11 +676,27 @@
         std::span<NoteData> ActiveNotes() { return std::span<NoteData>(RawNoteDatas).subspan(std::min(ScanStart, RawNoteDatas.size())); }
         std::span<NoteData> JudgementNotes(double now, double margin) {
             const auto notes = ActiveNotes();
-            if (!NotesTimeOrdered || !std::isfinite(now) || !std::isfinite(margin)) { return notes; }
+            if (SuffixMinTime.size() != RawNoteDatas.size() + 1 || !std::isfinite(now) || !std::isfinite(margin)) { return notes; }
             const double cutoff = std::nextafter(now + std::max(0.0, margin), std::numeric_limits<double>::infinity());
-            const auto end = std::upper_bound(notes.begin(), notes.end(), cutoff,
-                [](double time, const NoteData& note) { return time < note.AbsTime; });
-            return notes.first((size_t)(end - notes.begin()));
+            // cutoff より後の音符しか残っていない最初の位置 (SuffixMinTime は後ろほど大きいので二分探索できる)
+            const size_t start = RawNoteDatas.size() - notes.size();
+            const auto end = std::upper_bound(SuffixMinTime.begin() + (ptrdiff_t)start, SuffixMinTime.end() - 1, cutoff);
+            return notes.first((size_t)(end - (SuffixMinTime.begin() + (ptrdiff_t)start)));
+        }
+        // 通常のスクロールで描画する音符: 画面の右端 (limitx) より確実に右にある後ろの音符は除く。
+        // 後ろの音符の位置は「(時刻の最小 - 今) × BPM × SCROLL の最小 / 240 × scale + 判定の位置」より右なので、それが limitx を超えた所で打ち切る
+        std::span<NoteData> DrawableNotes(double now, double originx, double scale, double limitx) {
+            const auto notes = ActiveNotes();
+            const size_t count = RawNoteDatas.size();
+            if (SuffixMinSpeed.size() != count + 1 || SuffixMinTime.size() != count + 1 || !std::isfinite(now) || !(scale > 0)) { return notes; }
+            const size_t start = count - notes.size();
+            auto beyond = [&](size_t k) {
+                const double t = SuffixMinTime[k];
+                return t > now && originx + (t - now) / 240.0 * SuffixMinSpeed[k] * scale > limitx;
+            };
+            size_t lo = start, hi = count;      // beyond(k) は k について false → true の順 (時刻・速さの最小はどちらも後ろほど大きい)
+            while (lo < hi) { const size_t mid = lo + (hi - lo) / 2; if (beyond(mid)) { hi = mid; } else { lo = mid + 1; } }
+            return notes.first(lo - start);
         }
 
         size_t DanBalloonIndex = 0;
