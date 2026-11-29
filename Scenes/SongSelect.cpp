@@ -118,7 +118,7 @@ void Game::CloseSongSelectGenre(int base) {
         find(TempBoxDatas, nullptr, find);
     }
     if (genreBox == nullptr || !genreBox->GetGenre()->IsOpen) { return; }
-    Skin.Base->SongSelect.SE.Don.Play();
+    Skin.Base->SongSelect.SE.Ka.Play();     // 左右 (カッ) の操作なのでカッの音だけ
     genreBox->GetGenre()->IsOpen = false;
     BoxDatasUpdate();
     // ジャンルの箱は中身より前にあるので、閉じた後も元の位置より前にある (元の位置は一覧の長さに収める)
