@@ -38,6 +38,21 @@
         }
     };
     RateCounter FpsCounter;
+    // フレームの内訳の最大 (0.5 秒ごと)。ViewDebug で、どこでフレームが遅れたかを見るため
+    struct SpikeCounter {
+        double Draw = 0, Proc = 0, Present = 0;           // 区間内の最大 (ms)
+        double LastDraw = 0, LastProc = 0, LastPresent = 0;
+        std::chrono::steady_clock::time_point WindowStart = std::chrono::steady_clock::now();
+        void Add(double& slot, double ms) { slot = std::max(slot, ms); }
+        void Roll() {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - WindowStart < std::chrono::milliseconds(500)) { return; }
+            LastDraw = Draw; LastProc = Proc; LastPresent = Present;
+            Draw = Proc = Present = 0;
+            WindowStart = now;
+        }
+    };
+    SpikeCounter Spikes;
 
     libarrier::Timer DrawTimer;
     double BackDrawTime = 1;

@@ -247,10 +247,10 @@ void Game::Draw() {
         std::string renderer = gfx::BackendName();
         std::ranges::transform(renderer, renderer.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
         if (NowScene == Scene::Playing) {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
+            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
         }
         else {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription());
+            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription());
         }
     }
     if (NowScene == Scene::Playing) { DrawPlayingBlackout(); }
@@ -443,6 +443,13 @@ void Game::Main() {
         nextFrame = std::max(nextFrame + period, now + period - tolerance);
     };
 
+    // かかった時間 (ms) の最大を記録する (ViewDebug の内訳)
+    auto timed = [&](double& slot, auto&& action) {
+        const auto start = FrameClock::now();
+        action();
+        Spikes.Add(slot, std::chrono::duration<double, std::milli>(FrameClock::now() - start).count());
+    };
+
     // Android NDK の libc++ でも使える、例外時に停止・join する監視スレッド。
     struct VSyncThread {
         std::atomic_bool Stop = false;
@@ -466,16 +473,17 @@ void Game::Main() {
                 waittime = (uint64_t)(1000000000 * Config.FastDrawRate / RefreshRate);
                 drawflag = false;
             }
-            Proc();
+            timed(Spikes.Proc, [&] { Proc(); });
             if ((uint64_t)WaitTimer.GetElapsed().NanoSecond() > waittime && frameReady()) {
                 beginFrame();
-                Draw();
+                timed(Spikes.Draw, [&] { Draw(); });
 #ifndef __ANDROID__
                 RecorderCapture();
                 RecorderOverlay();
                 RecorderPromptProc();
 #endif
-                gfx::Present();
+                timed(Spikes.Present, [&] { gfx::Present(); });
+                Spikes.Roll();
                 gfx::Clear();
                 WaitTimer.Reset();
                 drawflag = true;
@@ -488,14 +496,15 @@ void Game::Main() {
                 continue;
             }
             beginFrame();
-            Draw();
+            timed(Spikes.Draw, [&] { Draw(); });
 #ifndef __ANDROID__
             RecorderCapture();
             RecorderOverlay();
             RecorderPromptProc();
 #endif
-            Proc();
-            gfx::Present();
+            timed(Spikes.Proc, [&] { Proc(); });
+            timed(Spikes.Present, [&] { gfx::Present(); });
+            Spikes.Roll();
             gfx::Clear();
         }
     }

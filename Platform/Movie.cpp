@@ -28,7 +28,8 @@ namespace gfx {
         // 子プロセスを起動して標準出力 (またはエラー出力) を読むパイプを返す
         struct Process {
             HANDLE Proc = nullptr, Read = nullptr;
-            bool Start(const std::wstring& cmd, bool stderrOut) {
+            // background: 背景動画の展開 (演奏の描画より優先度を下げて、CPU を取り合ってフレームが遅れないようにする)
+            bool Start(const std::wstring& cmd, bool stderrOut, bool background = false) {
                 SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
                 HANDLE write = nullptr;
                 if (!CreatePipe(&Read, &write, &sa, 1 << 20)) { return false; }
@@ -41,7 +42,7 @@ namespace gfx {
                 si.hStdError = stderrOut ? write : nul;
                 PROCESS_INFORMATION pi{};
                 std::wstring line = cmd;
-                const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+                const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | (background ? BELOW_NORMAL_PRIORITY_CLASS : 0), nullptr, nullptr, &si, &pi);
                 CloseHandle(write);
                 if (nul != INVALID_HANDLE_VALUE) { CloseHandle(nul); }
                 if (!ok) { CloseHandle(Read); Read = nullptr; return false; }
@@ -104,9 +105,10 @@ namespace gfx {
 #ifdef _WIN32
             wchar_t ss[64];
             swprintf(ss, 64, L"%.3f", StartMs / 1000.0);
-            const std::wstring cmd = L"\"" + Wide(Ffmpeg) + L"\" -v error -ss " + ss + L" -i \"" + Wide(Path) + L"\" -an -sn -vf scale=" + std::to_wstring(W) + L":" + std::to_wstring(H)
+            const std::wstring cmd = L"\"" + Wide(Ffmpeg) + L"\" -v error -threads 2 -ss " + ss + L" -i \"" + Wide(Path) + L"\" -an -sn -vf scale=" + std::to_wstring(W) + L":" + std::to_wstring(H)
                 + L" -pix_fmt bgra -f rawvideo -";
-            if (!Proc.Start(cmd, false)) { End = true; return; }
+            // 展開は優先度を下げ、スレッドは 2 つまで (既定では全部の CPU を使い、演奏の描画と取り合う)
+            if (!Proc.Start(cmd, false, true)) { End = true; return; }
             Worker = std::thread([this] { try {
                 std::vector<uint8_t> frame((size_t)W * H * 4);
                 for (int64_t index = 0; !StopFlag; ++index) {
