@@ -656,7 +656,9 @@
             while (ScanStart < RawNoteDatas.size()) {
                 const auto& n = RawNoteDatas[ScanStart];
                 const double end = std::max(n.AbsTime, n.RollEndTime) + judgebad + ScanMargin;
-                if (end >= now || n.RollFlag == 1 || n.BalloonFlag == 1) { break; }
+                // 分岐の切り替えなどで更新されなくなった連打フラグを待ち続けない。
+                // 終端時刻 + 判定幅 + 余裕時間までは保持するので、進行中の連打は除外しない。
+                if (end >= now) { break; }
                 ++ScanStart;
             }
         }
