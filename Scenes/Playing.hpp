@@ -134,6 +134,8 @@
             }
             RawNoteDatas.clear();
             SuffixMinTime.clear();
+            JudgementMaxEnd.clear();
+            JudgementTreeBase = 0;
             SuffixMinSpeed.clear();
             BranchDatas.clear();
             BpmEvents.clear();
@@ -630,12 +632,76 @@
         std::vector<double> SuffixMinTime;
         // SuffixMinSpeed[i] = i 番目より後ろの「BPM × SCROLL」の最小。描画の打ち切りに使う (使えない譜面では空)
         std::vector<double> SuffixMinSpeed;
+        // Negative BPM can put a far-future note before already expired notes.
+        // Keep written order, but skip expired blocks independently of ScanStart.
+        static constexpr size_t JudgementBlock = 32;
+        size_t JudgementTreeBase = 0;
+        std::vector<double> JudgementMaxEnd;
+        size_t FindJudgementBlock(size_t first, size_t last, double before, size_t node, size_t lo, size_t hi) const {
+            if (hi <= first || lo >= last || JudgementMaxEnd[node] < before) { return last; }
+            if (hi - lo == 1) { return lo; }
+            const size_t mid = lo + (hi - lo) / 2;
+            const size_t left = FindJudgementBlock(first, last, before, node * 2, lo, mid);
+            return left != last ? left : FindJudgementBlock(first, last, before, node * 2 + 1, mid, hi);
+        }
+        size_t FindJudgementNote(size_t index, size_t last, double before) const {
+            if (JudgementMaxEnd.empty()) { return index; }
+            if (index < last) {
+                const auto& n = RawNoteDatas[index];
+                if (!(std::max(n.AbsTime, n.RollEndTime) < before)) { return index; }
+            }
+            while (index < last) {
+                const size_t block = FindJudgementBlock(index / JudgementBlock,
+                    (last + JudgementBlock - 1) / JudgementBlock, before, 1, 0, JudgementTreeBase);
+                if (block * JudgementBlock >= last) { return last; }
+                index = std::max(index, block * JudgementBlock);
+                const size_t end = std::min(last, (block + 1) * JudgementBlock);
+                while (index < end) {
+                    const auto& n = RawNoteDatas[index];
+                    if (!(std::max(n.AbsTime, n.RollEndTime) < before)) { return index; }
+                    ++index;
+                }
+            }
+            return last;
+        }
+        struct JudgementRange {
+            PlayData* Owner;
+            size_t First, Last;
+            double Before;
+            struct Iterator {
+                const JudgementRange* Range;
+                size_t Index;
+                NoteData& operator*() const { return Range->Owner->RawNoteDatas[Index]; }
+                Iterator& operator++() {
+                    Index = Range->Owner->FindJudgementNote(Index + 1, Range->Last, Range->Before);
+                    return *this;
+                }
+                bool operator!=(const Iterator& other) const { return Index != other.Index; }
+            };
+            Iterator begin() const { return { this, Owner->FindJudgementNote(First, Last, Before) }; }
+            Iterator end() const { return { this, Last }; }
+        };
         void PrepareJudgementWindow() {
             const size_t count = RawNoteDatas.size();
+            JudgementMaxEnd.clear();
+            JudgementTreeBase = 0;
             SuffixMinTime.clear();
             SuffixMinSpeed.clear();
             if (!std::ranges::all_of(RawNoteDatas, [](const NoteData& n) { return std::isfinite(n.AbsTime); })) { return; }
             SuffixMinTime.assign(count + 1, std::numeric_limits<double>::infinity());
+            if (count != 0 && std::ranges::all_of(RawNoteDatas, [](const NoteData& n) { return std::isfinite(n.RollEndTime); })) {
+                const size_t blocks = (count + JudgementBlock - 1) / JudgementBlock;
+                JudgementTreeBase = 1;
+                while (JudgementTreeBase < blocks) { JudgementTreeBase *= 2; }
+                JudgementMaxEnd.assign(JudgementTreeBase * 2, -std::numeric_limits<double>::infinity());
+                for (size_t i = 0; i < count; ++i) {
+                    auto& end = JudgementMaxEnd[JudgementTreeBase + i / JudgementBlock];
+                    end = std::max(end, std::max(RawNoteDatas[i].AbsTime, RawNoteDatas[i].RollEndTime));
+                }
+                for (size_t i = JudgementTreeBase; i-- > 1;) {
+                    JudgementMaxEnd[i] = std::max(JudgementMaxEnd[i * 2], JudgementMaxEnd[i * 2 + 1]);
+                }
+            }
             for (size_t i = count; i-- > 0;) { SuffixMinTime[i] = std::min(RawNoteDatas[i].AbsTime, SuffixMinTime[i + 1]); }
             // 描画の打ち切りは、どの音符も正の BPM・正の SCROLL で縦に流れない時だけ (逆走・縦スクロールの譜面では使わない)
             const bool forward = std::ranges::all_of(RawNoteDatas, [](const NoteData& n) {
@@ -663,14 +729,16 @@
             }
         }
         std::span<NoteData> ActiveNotes() { return std::span<NoteData>(RawNoteDatas).subspan(std::min(ScanStart, RawNoteDatas.size())); }
-        std::span<NoteData> JudgementNotes(double now, double margin) {
+        JudgementRange JudgementNotes(double now, double margin) {
             const auto notes = ActiveNotes();
-            if (SuffixMinTime.size() != RawNoteDatas.size() + 1 || !std::isfinite(now) || !std::isfinite(margin)) { return notes; }
+            const size_t start = RawNoteDatas.size() - notes.size();
+            if (SuffixMinTime.size() != RawNoteDatas.size() + 1 || !std::isfinite(now) || !std::isfinite(margin)) {
+                return { this, start, RawNoteDatas.size(), -std::numeric_limits<double>::infinity() };
+            }
             const double cutoff = std::nextafter(now + std::max(0.0, margin), std::numeric_limits<double>::infinity());
             // cutoff より後の音符しか残っていない最初の位置 (SuffixMinTime は後ろほど大きいので二分探索できる)
-            const size_t start = RawNoteDatas.size() - notes.size();
             const auto end = std::upper_bound(SuffixMinTime.begin() + (ptrdiff_t)start, SuffixMinTime.end() - 1, cutoff);
-            return notes.first((size_t)(end - (SuffixMinTime.begin() + (ptrdiff_t)start)));
+            return { this, start, (size_t)(end - SuffixMinTime.begin()), now - std::max(0.0, margin) - ScanMargin };
         }
         // 通常のスクロールで描画する音符: 画面の右端 (limitx) より確実に右にある後ろの音符は除く。
         // 後ろの音符の位置は「(時刻の最小 - 今) × BPM × SCROLL の最小 / 240 × scale + 判定の位置」より右なので、それが limitx を超えた所で打ち切る
