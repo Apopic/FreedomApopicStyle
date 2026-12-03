@@ -10,9 +10,9 @@
     double BackFPS = 60;
     uint64_t NowFPS = 0;
 
-    libarrier::Timer TPSTimer;
-    double NowTPS = 10000;
-    static constexpr double TpsStallSeconds = 0.1;  // これより長い間隔は止まっていたものとして TPS に含めない
+    UpdateRate TpsCounter;
+    double NowTPS = 0;
+    Scene TpsScene = Scene::Null;
 
     // 0.5 秒ごとに回数を数えて FPS を求める
     struct RateCounter {

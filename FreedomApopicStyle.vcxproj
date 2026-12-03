@@ -186,6 +186,8 @@
     <ClInclude Include="System\Recorder.hpp" />
     <ClInclude Include="System\SongFilter.hpp" />
     <ClInclude Include="System\CoreLoop.hpp" />
+    <ClInclude Include="Library\UpdateRate.hpp" />
+    <ClInclude Include="Library\DebugText.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="FreedomApopicStyle.rc" />

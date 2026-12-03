@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "SystemCommon.hpp"
 #include "Library/PlayerCharAnimation.hpp"
+#include "Library/UpdateRate.hpp"
 
 // Game state and interface: member fragments preserve the original declaration order.
 class Game {

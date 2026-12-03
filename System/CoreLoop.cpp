@@ -1,5 +1,7 @@
 ﻿#include "../Game.hpp"
 
+#include "../Library/DebugText.hpp"
+
 bool Game::Init() {
 
     {
@@ -263,7 +265,7 @@ void Game::Draw() {
             }
             DebugOverlayText = debugText;
         }
-        txt::Draw(txt::DefaultFont(), 0, 0, DebugOverlayText, gfx::Rgb(255, 255, 255));
+        debugtext::Draw(txt::DefaultFont(), 0, 0, DebugOverlayText, gfx::Rgb(255, 255, 255));
     }
     else { DebugOverlayText.clear(); }
     if (NowScene == Scene::Playing) { DrawPlayingBlackout(); }
@@ -332,6 +334,11 @@ void Game::AndroidCheckImport() {
 #endif
 void Game::Proc() {
 
+    // Actual update intervals per second; rendering and waits count as elapsed time.
+    if (TpsScene != NowScene) { TpsCounter = {}; TpsScene = NowScene; }
+    TpsCounter.Tick();
+    NowTPS = TpsCounter.Rate;
+
 #ifndef __ANDROID__
     RawKeyboard::GetInstance().Drain(KeyEvents);
     if (!RawEventsSeen && !KeyEvents.empty()) {
@@ -356,16 +363,6 @@ void Game::Proc() {
 #ifdef __ANDROID__
     AndroidCheckImport();
 #endif
-
-    // TPS は元の計算方法 (前回の値と今回の間隔から求めた値の平均)。
-    // ただし読み込みや画面の切り替え・ウィンドウ操作などで 1 回だけ長く止まった間隔は、処理速度ではないので数えない
-    if (TPSTimer.IsRunning()) {
-        const double dt = TPSTimer.GetElapsed().Second();
-        if (dt > 0.0 && dt < TpsStallSeconds) {
-            NowTPS = (NowTPS + 1.0 / dt) / 2.0;
-        }
-    }
-    TPSTimer.Start();
 
 #ifdef __ANDROID__
     Touch.ExternalPressed = AndroidPollExternalInput();
