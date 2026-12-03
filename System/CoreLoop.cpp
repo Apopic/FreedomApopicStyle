@@ -449,14 +449,6 @@ void Game::Main() {
     double fastScale = 1.0;
     using FrameClock = std::chrono::steady_clock;
     auto nextFrame = FrameClock::now();
-    auto nextInput = nextFrame;
-    // 入力の仕事を描画周期から分離する。追いつくための連続実行はしない。
-    auto inputDue = [&] {
-        const auto now = FrameClock::now();
-        if (now < nextInput) { return false; }
-        nextInput = now + std::chrono::milliseconds(1);
-        return true;
-    };
     int previousTarget = -1;
     auto frameReady = [&] {
         // 垂直同期の周期以下には既存の同期処理を優先する。
@@ -499,42 +491,42 @@ void Game::Main() {
                 waittime = (uint64_t)(1000000000 * Config.FastDrawRate * fastScale / RefreshRate);
                 drawflag = false;
             }
-            if (inputDue()) { Proc(); }
-            if ((uint64_t)WaitTimer.GetElapsed().NanoSecond() > waittime && frameReady()) {
+            Proc();
+            if ((uint64_t)WaitTimer.GetElapsed().NanoSecond() > waittime && frameReady() && gfx::FrameReady()) {
                 beginFrame();
+                gfx::Clear();
                 Draw();
 #ifndef __ANDROID__
                 RecorderCapture();
                 RecorderOverlay();
                 RecorderPromptProc();
 #endif
-                gfx::Present();
+                gfx::Present(Config.FastInput);
                 if (PresentCadence.Frame(1000.0 / std::max(RefreshRate, 1))) { fastScale = std::max(0.0, fastScale - 0.25); }
                 else { fastScale = std::min(1.0, fastScale + 0.01); }
-                gfx::Clear();
                 WaitTimer.Reset();
                 drawflag = true;
             }
         }
         else {
-            if (!frameReady()) {
+            if (!frameReady() || (Config.FastInput && !gfx::FrameReady())) {
                 // 描画待ちの時間を入力・判定のタスクへ返す (高速入力 ON)。
-                if (Config.FastInput && inputDue()) { Proc(); }
-                std::this_thread::sleep_for(std::chrono::microseconds(200));
+                if (Config.FastInput) { Proc(); }
+                if (!Config.FastInput) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
                 continue;
             }
             beginFrame();
+            gfx::Clear();
             Draw();
 #ifndef __ANDROID__
             RecorderCapture();
             RecorderOverlay();
             RecorderPromptProc();
 #endif
-            if (!Config.FastInput || inputDue()) { Proc(); }
-            gfx::Present();
+            Proc();
+            gfx::Present(Config.FastInput);
             PresentCadence.Frame(Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
                 : Config.FrameRate > 0 ? 1000.0 / Config.FrameRate : 0.0);
-            gfx::Clear();
         }
     }
 

@@ -30,6 +30,7 @@ namespace gfx {
             HANDLE Proc = nullptr, Read = nullptr;
             // background: 背景動画の展開 (演奏の描画より優先度を下げて、CPU を取り合ってフレームが遅れないようにする)
             bool Start(const std::wstring& cmd, bool stderrOut, bool background = false) {
+                std::wstring line = cmd;
                 SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
                 HANDLE write = nullptr;
                 if (!CreatePipe(&Read, &write, &sa, 1 << 20)) { return false; }
@@ -41,7 +42,6 @@ namespace gfx {
                 si.hStdOutput = stderrOut ? nul : write;
                 si.hStdError = stderrOut ? write : nul;
                 PROCESS_INFORMATION pi{};
-                std::wstring line = cmd;
                 const BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | (background ? BELOW_NORMAL_PRIORITY_CLASS : 0), nullptr, nullptr, &si, &pi);
                 CloseHandle(write);
                 if (nul != INVALID_HANDLE_VALUE) { CloseHandle(nul); }
@@ -59,8 +59,11 @@ namespace gfx {
                 }
                 return true;
             }
-            void Stop() {
+            void Terminate() {
                 if (Proc) { TerminateProcess(Proc, 0); WaitForSingleObject(Proc, 1000); CloseHandle(Proc); Proc = nullptr; }
+            }
+            void Stop() {
+                Terminate();
                 if (Read) { CloseHandle(Read); Read = nullptr; }
             }
             ~Process() { Stop(); }
@@ -80,7 +83,8 @@ namespace gfx {
         std::atomic_bool StopFlag{ false };
         std::mutex Lock;
         std::vector<uint8_t> Latest;        // 最後に受け取ったフレーム
-        double LatestMs = -1;               // そのフレームの時刻
+        std::atomic<double> LatestMs{ -1 };               // そのフレームの時刻
+        std::vector<uint8_t> Upload;
         bool Fresh = false;                 // テクスチャへまだ送っていない
         std::atomic_bool End{ false };
         double StartMs = 0;                 // ffmpeg を起動した位置
@@ -93,13 +97,18 @@ namespace gfx {
         void StopWorker() {
             StopFlag = true;
 #ifdef _WIN32
-            Proc.Stop();
+            Proc.Terminate();
 #endif
             if (Worker.joinable()) { Worker.join(); }
+#ifdef _WIN32
+            Proc.Stop();
+#endif
             StopFlag = false;
         }
         void StartAt(double ms) {
             StopWorker();
+            LatestMs = -1;
+            Fresh = false;
             StartMs = std::max(ms, 0.0);
             End = false;
 #ifdef _WIN32
@@ -109,9 +118,10 @@ namespace gfx {
                 + L" -pix_fmt bgra -f rawvideo -";
             // 展開は優先度を下げ、スレッドは 2 つまで (既定では全部の CPU を使い、演奏の描画と取り合う)
             if (!Proc.Start(cmd, false, true)) { End = true; return; }
-            Worker = std::thread([this] { try {
+            try { Worker = std::thread([this] { try {
                 std::vector<uint8_t> frame((size_t)W * H * 4);
                 for (int64_t index = 0; !StopFlag; ++index) {
+                    frame.resize((size_t)W * H * 4);
                     if (!Proc.ReadAll(frame.data(), frame.size())) { End = true; break; }
                     // 表示の時刻になるまで待ってから渡す (その間 ffmpeg はパイプがいっぱいになって止まる)
                     const double at = StartMs + index * 1000.0 / Fps;
@@ -119,11 +129,11 @@ namespace gfx {
                     if (StopFlag) { break; }
                     std::lock_guard lock(Lock);
                     Latest.swap(frame);
-                    frame.resize((size_t)W * H * 4);
                     LatestMs = at;
                     Fresh = true;
                 }
             } catch (...) { End = true; } });
+            } catch (...) { Proc.Stop(); End = true; }
 #else
             End = true;
 #endif
@@ -171,8 +181,10 @@ namespace gfx {
         P->StopWorker();
         P->Tex = {};
         P->Path.clear();
-        P->Latest.clear();
-        P->LatestMs = P->ShownMs = -1;
+        std::vector<uint8_t>().swap(P->Latest);
+        std::vector<uint8_t>().swap(P->Upload);
+        P->Fresh = false;
+        P->LatestMs = -1; P->ShownMs = -1;
         P->Running = false;
     }
     bool Movie::IsOpen() const { return (bool)P->Tex; }
@@ -188,21 +200,24 @@ namespace gfx {
             return;
         }
         // 始まっていない・大きく戻った・先へ飛んだ時は、その位置から読み直す
-        const bool behind = P->LatestMs >= 0 && targetMs + 200.0 < P->LatestMs;
-        const bool ahead = P->Running && P->LatestMs >= 0 && targetMs > P->LatestMs + 1500.0 && !P->End;
+        const double latestMs = P->LatestMs.load();
+        const bool behind = latestMs >= 0 && targetMs + 200.0 < latestMs;
+        const bool ahead = P->Running && latestMs >= 0 && targetMs > latestMs + 1500.0 && !P->End;
         if (!P->Running || behind || ahead) {
-            {
-                std::lock_guard lock(P->Lock);
-                P->LatestMs = -1;
-            }
             P->StartAt(targetMs);
             P->Running = true;
         }
-        std::lock_guard lock(P->Lock);
-        if (P->Fresh && !P->Latest.empty()) {
-            UpdateTexture(P->Tex, P->Latest.data(), P->W * 4);
-            P->ShownMs = P->LatestMs;
-            P->Fresh = false;
+        bool fresh = false;
+        {
+            std::lock_guard lock(P->Lock);
+            if (P->Fresh && !P->Latest.empty()) {
+                P->Upload.swap(P->Latest);
+                P->ShownMs = P->LatestMs.load();
+                P->Fresh = false;
+                fresh = true;
+            }
         }
+        // GPU upload must not hold the decoder's frame mutex.
+        if (fresh) { UpdateTexture(P->Tex, P->Upload.data(), P->W * 4); }
     }
 }

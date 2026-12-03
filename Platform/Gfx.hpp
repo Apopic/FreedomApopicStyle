@@ -75,7 +75,9 @@ namespace gfx {
 
     // 今の描画先を塗りつぶす (描画範囲は無視)。alpha: 描画先に残すアルファ (描画用テクスチャを透明にする時は 0)
     void Clear(Color color = 0, int alpha = 255);
-    void Present();
+    // Nonblocking readiness check for the cooperative input loop.
+    bool FrameReady();
+    void Present(bool cooperative = false);
 
     // ---- 描画の状態 (DxLib の SetDrawBlendMode / SetDrawArea / SetDrawBright / SetDrawAddColor に当たる) ----
     void SetBlend(Blend mode, int param = 255);

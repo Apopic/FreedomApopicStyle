@@ -283,7 +283,9 @@ namespace gfx {
         SDL_SetRenderDrawColor(S.Renderer, (Uint8)R(color), (Uint8)G(color), (Uint8)B(color), (Uint8)std::clamp(alpha, 0, 255));
         SDL_RenderClear(S.Renderer);
     }
-    void Present() {
+    bool FrameReady() { return true; }
+    void Present(bool cooperative) {
+        (void)cooperative;
         // 画面用テクスチャをウィンドウに縦横比を保って拡大して表示する (余白は黒)
         SDL_SetRenderTarget(S.Renderer, nullptr);
         SDL_SetRenderClipRect(S.Renderer, nullptr);

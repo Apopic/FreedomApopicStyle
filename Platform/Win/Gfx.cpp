@@ -76,6 +76,7 @@ namespace gfx {
             ComPtr<ID3D12CommandQueue> Queue;
             ComPtr<IDXGISwapChain3> Swap;
             HANDLE Waitable = nullptr;
+            bool FramePermit = true;
             ComPtr<ID3D12Resource> Back[BackBufferCount];
             uint32_t BackRtv[BackBufferCount]{};
             int BackW = 0, BackH = 0;
@@ -772,7 +773,15 @@ float4 PS(PSIn i) : SV_Target {
         const float c[4] = { R(color) / 255.0f, G(color) / 255.0f, B(color) / 255.0f, std::clamp(alpha, 0, 255) / 255.0f };
         S.List->ClearRenderTargetView(RtvCpu(t->Rtv), c, 0, nullptr);
     }
-    void Present() {
+    bool FrameReady() {
+        if (!S.Alive) { return true; }
+        if (S.Fence->GetCompletedValue() < S.Frames[S.FrameIndex].Fence) { return false; }
+        if (!S.FramePermit && S.Waitable) {
+            S.FramePermit = WaitForSingleObjectEx(S.Waitable, 0, FALSE) == WAIT_OBJECT_0;
+        }
+        return S.FramePermit || !S.Waitable || IsIconic(S.Hwnd);
+    }
+    void Present(bool cooperative) {
         Begin();
         if (!S.Recording) { return; }
         Flush();
@@ -824,7 +833,10 @@ float4 PS(PSIn i) : SV_Target {
             return;
         }
         // 次のフレームを描き始めてよくなるまで待つ (表示待ちの列が 1 フレームを超えないように)
-        if (show && S.Waitable) { WaitForSingleObjectEx(S.Waitable, 100, TRUE); }
+        if (show && S.Waitable) {
+            S.FramePermit = false;
+            if (!cooperative) { S.FramePermit = WaitForSingleObjectEx(S.Waitable, 100, FALSE) == WAIT_OBJECT_0; }
+        }
         else if (!show) { Sleep(8); }
     }
 
