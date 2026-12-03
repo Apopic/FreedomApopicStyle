@@ -242,22 +242,21 @@ void Game::Draw() {
 
 
     if (Config.ViewDebug) {
-        if (!AverageTimer.IsRunning() || AverageTimer.GetElapsed().Second() > 0.5) {
+        if (!AverageTimer.IsRunning() || AverageTimer.GetElapsed().Second() >= 0.05) {
             AverageTimer.Start();
             NowFPS = numeric::Cast<uint64_t>(BackFPS);
             NowDrawTime = BackDrawTime;
         }
         const auto debugNow = std::chrono::steady_clock::now();
-        // 時刻・TPS を毎フレーム文字画像にすると、計測表示そのものが GPU 転送とラスタライズを増やす。
-        // 計測は従来の周期のまま、表示用の文字列だけ 200ms ごとに更新する。
-        if (DebugOverlayText.empty() || debugNow >= DebugOverlayNext || DebugOverlayScene != NowScene) {
-            DebugOverlayNext = debugNow + std::chrono::milliseconds(200);
+        // 演奏中は譜面時刻を毎描画フレーム取得する。それ以外は 50ms ごとに更新する。
+        if (NowScene == Scene::Playing || DebugOverlayText.empty() || debugNow >= DebugOverlayNext || DebugOverlayScene != NowScene) {
+            DebugOverlayNext = debugNow + std::chrono::milliseconds(50);
             DebugOverlayScene = NowScene;
             char debugText[1024];
             std::string renderer = gfx::BackendName();
             std::ranges::transform(renderer, renderer.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
             if (NowScene == Scene::Playing) {
-                std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
+                std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s\nNowTime:%.3f\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
             }
             else {
                 std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription());
