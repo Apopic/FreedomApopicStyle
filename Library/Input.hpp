@@ -10,6 +10,7 @@
 #endif
 #include "libarrier/timer.hpp"
 #include <vector>
+#include <initializer_list>
 #include <algorithm>
 #include <atomic>
 #include <future>
@@ -489,6 +490,11 @@ public:
         for (int keycode : keycodearray) {
             HitKeyProcess(keycode, state, func, holdprocinterval);
         }
+    }
+    // { VK_UP, VK_LEFT } などの固定キーは、毎回 vector を確保せず処理する。
+    template<typename Func>
+    void HitKeyesProcess(std::initializer_list<int> keys, KeyState state, const Func& func, double holdprocinterval = -1) {
+        for (int key : keys) { HitKeyProcess(key, state, func, holdprocinterval); }
     }
 
     int GetMouseWheel() { return sys::TakeWheel(); }

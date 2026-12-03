@@ -15,42 +15,34 @@
     };
 
     struct NoteData {
-
+        // 時刻・BPM・SCROLL はギミックの精度を保つため double のまま。
+        // 読み込み専用の拍子と BPM 変更フラグは LoadingNote に分離する。
         double AbsTime = 0;
-        double RelaTime = 0;
-        double PosTime = 0;
-        bool BpmChangeFlag = false;
-
         double BigNoteTime = 0;
-        int BigNoteLane=-1;
-
         double BPM = 0;
-        double Measure = 1;
-
-        BranchType IsBranch = BranchType::Null;
-        bool BranchStart = false;
-        bool Section = false;
-        bool LevelHold = false;
-
         double Scroll = 1;
         double Scrolli = 0;
-
-        bool GoGoStart = false;
-        bool GoGoEnd = false;
-
-        char NoteType = '\0';
         double RollEndTime = 0;
         size_t RollEndIndex = 0;
-        int MeasureIndex = -1;          // 小節の頭の位置なら、書かれた順の小節の番号 (分岐の小節も数える。譜面制作の小節の番号と同じ)
-        unsigned short RollFlag = 0;
-        unsigned short BalloonFlag = 0;
         uint64_t BalloonCount = 0;
+        int8_t BigNoteLane = -1;        // 未打撃 -1、左右のドン・カッ 0～3
+        BranchType IsBranch = BranchType::Null;
+        char NoteType = '\0';
+        // BarlineDisplay はメンバーポインタで検索するので通常の bool を保つ。
         bool BarlineDisplay = false;
-        bool HitFlag = false;
-        bool FullComboTarget = false;
-        bool FullComboNormal = false;
-        bool FullComboHit = false;
+        uint8_t RollFlag : 2 = 0;       // 未開始 / 進行中 / 終了 (0～2)
+        uint8_t BalloonFlag : 2 = 0;
+        bool BranchStart : 1 = false;
+        bool Section : 1 = false;
+        bool LevelHold : 1 = false;
+        bool GoGoStart : 1 = false;
+        bool GoGoEnd : 1 = false;
+        bool HitFlag : 1 = false;
+        bool FullComboTarget : 1 = false;
+        bool FullComboNormal : 1 = false;
+        bool FullComboHit : 1 = false;
     };
+    static_assert(sizeof(NoteData) <= 72);
 
     struct HitNoteData {
 
@@ -97,21 +89,21 @@
         } FlyingNote;
 
         struct JudgeString {
-            bool IsActive = false;
-            JudgeType Type = JudgeType::None;
+            bool IsActive : 1 = false;
+            JudgeType Type : 3 = JudgeType::None;
             double MoveTime() { return 500; }
         } JudgeString;
 
         struct JudgeUnderExplosion {
-            bool IsActive = false;
-            bool Big = false;
-            JudgeType Type = JudgeType::None;
+            bool IsActive : 1 = false;
+            bool Big : 1 = false;
+            JudgeType Type : 3 = JudgeType::None;
         } JudgeUnderExplosion;
 
         struct JudgeUpperExplosion {
-            bool IsActive = false;
-            bool Big = false;
-            JudgeType Type = JudgeType::None;
+            bool IsActive : 1 = false;
+            bool Big : 1 = false;
+            JudgeType Type : 3 = JudgeType::None;
         } JudgeUpperExplosion;
     };
 
@@ -330,15 +322,15 @@
             size_t Section = 0;         // SectionAt(音符の時刻)
             double Tail = 0;            // 区間の頭からの距離 + SectionMeasures[区間] (小節単位)
             size_t DelayHi = 0;         // upper_bound(DelayEvents, 音符の時刻)
-            double JiroBpm = 0;         // JiroBpmAt(音符の時刻)
             double JiroScroll[3]{};     // JiroScrollAt(音符の時刻, 分岐)
             // 次郎形式の位置のうち、音符ごとに変わらない部分 (1 小節の px・SCROLL ごと。値が変わったら作り直す)
             //   JiroPx    = 区間の累積 px [音符の区間] + 区間の頭から音符までの px
-            //   JiroDelay = #DELAY で寄せる px の累積 [音符より前の #DELAY の数]
-            double JiroPxUnit = std::numeric_limits<double>::quiet_NaN(), JiroPxScroll = std::numeric_limits<double>::quiet_NaN();
-            double JiroDelayUnit = std::numeric_limits<double>::quiet_NaN(), JiroDelayScroll = std::numeric_limits<double>::quiet_NaN();
-            uint32_t JiroPx = 0, JiroDelay = 0;
+            // map の値のアドレスは挿入しても変わらないので、表自体をキーにする。
+            // 表を消す BuildTiming / Init では NoteScroll も無効化する。
+            const std::vector<uint32_t>* JiroPxSource = nullptr;
+            uint32_t JiroPx = 0;
         };
+        static_assert(sizeof(NoteScrollCache) <= 64);
         std::vector<NoteScrollCache> NoteScroll;
         bool NoteScrollDirty = true;
         const NoteScrollCache& NoteScrollOf(const NoteData& n) {
@@ -351,9 +343,8 @@
                     c.Section = BpmEvents.empty() ? 0 : SectionAt(t);
                     c.Tail = BpmEvents.empty() || c.Section == 0 ? 0.0 : SectionMeasures[c.Section] + (t - BpmEvents[c.Section].Time) * BpmEvents[c.Section].Value / 240000.0;
                     c.DelayHi = (size_t)(std::ranges::upper_bound(DelayEvents, t, {}, &DelayEvent::Time) - DelayEvents.begin());
-                    c.JiroBpm = JiroBpmAt(t);
                     for (int lane = 0; lane < 3; ++lane) { c.JiroScroll[lane] = JiroScrollAt(t, JiroBranchOf(lane)); }
-                    c.JiroPxUnit = c.JiroPxScroll = c.JiroDelayUnit = c.JiroDelayScroll = std::numeric_limits<double>::quiet_NaN();
+                    c.JiroPxSource = nullptr;
                 }
             }
             const size_t i = (size_t)(&n - RawNoteDatas.data());
@@ -513,9 +504,9 @@
                 auto tail = [&] { return (uint32_t)JiroTimeToPx(t - JiroIntTime(BpmEvents[c.Section].Time), BpmEvents[c.Section].Value, unit, scroll); };
                 if (const auto* p = JiroPxPrefixIfAllowed(unit, scroll)) {
                     // p[区間] + tail を音符ごとに覚えておき、毎フレームは p[次の区間] を引くだけにする
-                    if (!(c.JiroPxUnit == unit && c.JiroPxScroll == scroll)) {
+                    if (c.JiroPxSource != p) {
                         c.JiroPx = (*p)[c.Section] + tail();
-                        c.JiroPxUnit = unit; c.JiroPxScroll = scroll;
+                        c.JiroPxSource = p;
                     }
                     x += c.JiroPx - (c.Section > next ? (*p)[next] : (*p)[c.Section]);
                 }
@@ -530,11 +521,8 @@
                 const size_t hi = std::min(c.DelayHi, DelayEvents.size());
                 if (f.DelayLo < hi) {
                     if (const auto* d = JiroDelayPrefixIfAllowed(unit, scroll)) {
-                        if (!(c.JiroDelayUnit == unit && c.JiroDelayScroll == scroll)) {
-                            c.JiroDelay = (*d)[hi];
-                            c.JiroDelayUnit = unit; c.JiroDelayScroll = scroll;
-                        }
-                        x -= c.JiroDelay - (*d)[f.DelayLo];
+                        // 既に累積表にある値なので、各音符に結果とキーを重複して保存しない。
+                        x -= (*d)[hi] - (*d)[f.DelayLo];
                     }
                     else {
                         for (size_t k = f.DelayLo; k < hi; ++k) {
@@ -611,7 +599,6 @@
             }
         }
         // 次郎と同じく、時刻がその時刻以前の最後の (書かれた順で後ろの) BPM と SCROLL を使う
-        double JiroBpmAt(double t) const { return BpmAt(t); }
         // 分岐ごとの #SCROLL の並び (分岐の外の #SCROLL はすべての分岐に入る)
         std::vector<double> ScrollLaneValue[3];
         LastAtOrBefore ScrollLaneIndex[3];
@@ -838,6 +825,8 @@
     std::array<playerchar::Clock, 3> RemotePlayerCharAnim;
     struct SkinVoiceState {
         uint64_t LastCombo = 0;
+        // 分岐のない譜面では、最後の対象が終わる前の全件走査を省ける。
+        std::optional<double> UnbranchedEnd;
         bool FullComboPlayed = false;
         std::optional<std::chrono::steady_clock::time_point> FullComboAt;
         std::optional<std::chrono::steady_clock::time_point> FullComboEndedAt;

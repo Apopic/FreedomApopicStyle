@@ -226,8 +226,13 @@ void Game::LoadingProc() {
     Chart.Init(!DanContinue);
     Chart.IsOsuChart = osutaiko::IsConverted(text.lines);
 
-    NoteData MainData;
-    NoteData MemData;
+    struct LoadingNote : NoteData {
+        double Measure = 1;
+        bool BpmChangeFlag = false;
+        int MeasureIndex = -1;      // 読み込み中だけ必要な、書かれた順の小節番号
+    };
+    LoadingNote MainData;
+    LoadingNote MemData;
     Chart.OriginalData = LoadData;
     Chart.NowBPM = LoadData.BPM;
     MainData.BPM = LoadData.BPM;
@@ -236,12 +241,10 @@ void Game::LoadingProc() {
     if (240 / LoadData.BPM > -LoadData.SongOffset) {
         _offset = 240000 / LoadData.BPM;
         Chart.SongBlankTime = _offset - (LoadData.SongOffset * -1000) + Config.SongOffset;
-        MainData.RelaTime = _offset;
     }
     else {
         _offset = LoadData.SongOffset * -1000 - Config.SongOffset;
         Chart.SongBlankTime = 0;
-        MainData.RelaTime = _offset;
     }
 
     // 譜面オフセット: 音源はそのままで、音符・小節線の時刻だけをずらす。
@@ -252,7 +255,6 @@ void Game::LoadingProc() {
             Chart.SongBlankTime += -_offset;
             _offset = 0;
         }
-        MainData.RelaTime = _offset;
     }
 
     Chart.RawNoteDatas.push_back(MainData);
@@ -289,15 +291,15 @@ void Game::LoadingProc() {
     size_t BalloonIndex = 0;
     size_t NoteCount = 0;
     size_t BarlineCount = 0;
+    size_t TestStartNote = std::numeric_limits<size_t>::max();
+    uint64_t TestStartBarline = 0;
     int WrittenMeasure = 0;         // 書かれた順の小節の番号 (#BARLINEOFF の小節も数える)
-
-    double BranchAddTime = 0;
 
     // 通常: 分岐ごとに #BPMCHANGE / #MEASURE / #DELAY で時刻を計算し、分岐の後は最後に書かれた分岐の続きから進める。
     // 次郎形式: 分岐中の #BPMCHANGE / #MEASURE / #DELAY は最初に書かれた分岐だけが有効で、
     //           2 つ目以降の分岐は最初の分岐の小節ごとの時刻・BPM・拍子を使い、分岐の後は最初の分岐の終わりから続ける
     const bool jiro = Config.JiroChartMode && (hbScroll || !osutaiko::IsConverted(text.lines));
-    struct MeasureTiming { double AbsTime; double BPM; double Measure; double PosTime; };
+    struct MeasureTiming { double AbsTime; double BPM; double Measure; };
     std::vector<MeasureTiming> BranchTimeline;
     MeasureTiming BranchEnd{};
     size_t BranchMeasureIndex = 0;
@@ -435,7 +437,6 @@ void Game::LoadingProc() {
                 Chart.BranchDatas.push_back(item);
                 NowBranchStartFlag = true;
                 BranchStartFindFlag = true;
-                BranchAddTime = 0;
                 });
             if (NowBranchStartFlag) {
                 const std::string_view command = strtrim(lines[i]).substr(0, strtrim(lines[i]).find_first_of(" \t"));
@@ -449,14 +450,12 @@ void Game::LoadingProc() {
                     }
                     else {
                         if (BranchCount == 1) {
-                            BranchEnd = { MainData.AbsTime, MainData.BPM, MainData.Measure, MainData.PosTime };
+                            BranchEnd = { MainData.AbsTime, MainData.BPM, MainData.Measure };
                         }
-                        Chart.RawNoteDatas.back().RelaTime += -BranchAddTime;
                     }
                     MainData = MemData;
                     if (BranchCount == 0) { MainData.BranchStart = true; }
                     MainData.IsBranch = section;
-                    BranchAddTime = 0;
                     BranchMeasureIndex = 0;
                     ++BranchCount;
                 }
@@ -465,12 +464,10 @@ void Game::LoadingProc() {
                         MainData.AbsTime = BranchEnd.AbsTime;
                         MainData.BPM = BranchEnd.BPM;
                         MainData.Measure = BranchEnd.Measure;
-                        MainData.PosTime = BranchEnd.PosTime;
                     }
                     if (BranchCount == 0) { MainData.BranchStart = true; }
                     MainData.IsBranch = BranchType::Null;
                     NowBranchStartFlag = false;
-                    BranchAddTime = 0;
                     BranchCount = 0;
                     });
             }
@@ -576,7 +573,6 @@ void Game::LoadingProc() {
                     if (delay > 0 && FirstBranchOrOutside()) {
                         Chart.DelayEvents.push_back({ MainData.AbsTime, delay, MainData.BPM });
                     }
-                    Chart.RawNoteDatas.back().RelaTime += delay;
                     MainData.AbsTime += delay;
                     });
             }
@@ -668,10 +664,9 @@ void Game::LoadingProc() {
                         MainData.AbsTime = t.AbsTime;
                         MainData.BPM = t.BPM;
                         MainData.Measure = t.Measure;
-                        MainData.PosTime = t.PosTime;
                     }
                     if (NowBranchStartFlag && BranchCount == 1) {
-                        BranchTimeline.push_back({ MainData.AbsTime, MainData.BPM, MainData.Measure, MainData.PosTime });
+                        BranchTimeline.push_back({ MainData.AbsTime, MainData.BPM, MainData.Measure });
                     }
                     if (NowBranchStartFlag) {
                         ++BranchMeasureIndex;
@@ -707,8 +702,6 @@ void Game::LoadingProc() {
 
                 double barlinetime = (240000 / MainData.BPM) * MainData.Measure;
                 double divtime = barlinetime / (EmptyFlag ? 1 : BarlineNoteCount);
-
-                MainData.RelaTime = divtime;
 
                 MainData.MeasureIndex = !AddBarline ? WrittenMeasure++ : -1;
                 if (!AddBarline) {
@@ -813,11 +806,11 @@ RollType = '\0'
                     NoteData data(MainData);
                     data.Scroll *= Config.ChartSpeed;
                     data.Scrolli *= Config.ChartSpeed;
-                    data.PosTime *= std::abs(std::complex(data.Scroll, data.Scrolli));
                     Chart.RawNoteDatas.push_back(std::move(data));
-                }
-                else {
-                    Chart.RawNoteDatas.back().RelaTime += MainData.RelaTime;
+                    if (Editor.Testing && MainData.MeasureIndex == Editor.TestMeasure) {
+                        TestStartNote = Chart.RawNoteDatas.size() - 1;
+                        TestStartBarline = BarlineCount > 0 ? BarlineCount - 1 : 0;
+                    }
                 }
 
                 if (MainData.NoteType == '7' || MainData.NoteType == '9') {
@@ -848,12 +841,6 @@ RollType = '\0'
                     if (TimingCommandEnabled()) { MainData.AbsTime = jc.PosTime(jc.Index); }
                     else { MainData.AbsTime = std::max(0.0, JiroTrunc(60000.0 / MainData.BPM * (double)jc.Index / jc.Count * 4.0 * MainData.Measure) + jc.HeadStart); }
                 }
-                MainData.PosTime += MainData.RelaTime * (std::signbit(MainData.BPM) || std::signbit(MainData.Measure) ? -1 : 1);
-
-                if (NowBranchStartFlag) {
-                    BranchAddTime += MainData.RelaTime * (std::signbit(MainData.BPM) || std::signbit(MainData.Measure) ? -1 : 1);
-                }
-
                 if (EndFlag) {
                     JiroMeasureEnd();
                     BarlineLoading = false;
@@ -992,21 +979,13 @@ RollType = '\0'
         return;
     }
     // テストプレイを途中の小節から: トレーニングモードの小節移動と同じく、その小節の頭へ移動して開始を待つ
-    if (Editor.Testing && Editor.TestMeasure > 0) {
-        // 小節は書かれた順の番号で探す (#BARLINEOFF の小節も数えるので、譜面制作の小節と同じ位置になる)
-        uint64_t barline = 0;
-        for (size_t i = 0; i < Chart.RawNoteDatas.size(); ++i) {
-            if (Chart.RawNoteDatas[i].MeasureIndex < 0) { continue; }
-            if (Chart.RawNoteDatas[i].BarlineDisplay) { ++barline; }
-            if (Chart.RawNoteDatas[i].MeasureIndex == Editor.TestMeasure) {
-                Training.NoteDataIndex = i;
-                Training.BarlineIndex = barline > 0 ? barline - 1 : 0;
-                Training.Offset = Chart.RawNoteDatas[i].AbsTime;
-                for (auto& note : Chart.RawNoteDatas) {
-                    if (note.AbsTime < Training.Offset) { note.HitFlag = true; }   // それより前の音符は見逃しにしない
-                }
-                break;
-            }
+    if (Editor.Testing && Editor.TestMeasure > 0 && TestStartNote < Chart.RawNoteDatas.size()) {
+        // 読み込み時に該当する小節の頭を記録する。全ノーツに小節番号を持たせる必要はない。
+        Training.NoteDataIndex = TestStartNote;
+        Training.BarlineIndex = TestStartBarline;
+        Training.Offset = Chart.RawNoteDatas[TestStartNote].AbsTime;
+        for (auto& note : Chart.RawNoteDatas) {
+            if (note.AbsTime < Training.Offset) { note.HitFlag = true; }   // それより前の音符は見逃しにしない
         }
     }
     if (!Config.TrainingMode || Chart.IsDanMode()) {

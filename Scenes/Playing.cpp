@@ -167,6 +167,13 @@ void Game::SkinVoiceReset() {
             furthest[lane] = std::max(furthest[lane], note.AbsTime);
         }
     }
+    if (Chart.BranchDatas.empty() && std::ranges::all_of(Chart.RawNoteDatas, [](const NoteData& n) { return n.IsBranch == BranchType::Null; })) {
+        double end = -std::numeric_limits<double>::infinity();
+        for (const auto& note : Chart.RawNoteDatas) {
+            if (note.FullComboTarget) { end = std::max(end, std::max(note.AbsTime, note.RollEndTime)); }
+        }
+        SkinVoice.UnbranchedEnd = end;
+    }
 }
 
 void Game::UpdateFullComboVoice(std::chrono::steady_clock::time_point now) {
@@ -177,6 +184,11 @@ void Game::UpdateFullComboVoice(std::chrono::steady_clock::time_point now) {
         return;
     }
     if (!Chart.NowTime.IsRunning()) { return; }
+    const double chartNow = ChartNowTime(1000) + Training.Offset;
+    if (SkinVoice.UnbranchedEnd && chartNow < *SkinVoice.UnbranchedEnd) {
+        SkinVoice.FullComboAt.reset();
+        return;
+    }
     bool complete = true, hasNormal = false;
     double end = -std::numeric_limits<double>::infinity();
     for (const auto& note : Chart.RawNoteDatas) {
@@ -185,7 +197,7 @@ void Game::UpdateFullComboVoice(std::chrono::steady_clock::time_point now) {
         end = std::max(end, std::max(note.AbsTime, note.RollEndTime));
         if (note.FullComboNormal) { hasNormal = true; complete = complete && note.FullComboHit; }
     }
-    complete = complete && hasNormal && ChartNowTime(1000) + Training.Offset >= end;
+    complete = complete && hasNormal && chartNow >= end;
     if (!complete) { SkinVoice.FullComboAt.reset(); return; }
     if (!SkinVoice.FullComboAt) { SkinVoice.FullComboAt = now; }
     if(!SkinVoice.FullComboPlayed && SkinVoice.FullComboAt && std::chrono::duration<double,std::milli>(now-*SkinVoice.FullComboAt).count()>=pl.Config.FullComboVoiceDelay) {
@@ -762,7 +774,9 @@ void Game::PlayingDraw() {
                     // 次郎と同じく、音符の時刻で BPM と SCROLL を引く (書いた位置の値ではない。ダミーノーツ・疑似停止の見え方)
                     const BranchType branch = data.IsBranch == BranchType::Null || data.IsBranch == BranchType::NotDisplay ? Chart.NowBranchFlag : data.IsBranch;
                     const auto& cache = Chart.NoteScrollOf(data);
-                    distance = (data.AbsTime - NowTime) / (240 / cache.JiroBpm);
+                    // BPM はキャッシュ済みの区間番号から引けるので、音符ごとに同じ値を重ねて持たない。
+                    const double bpm = Chart.BpmEvents.empty() ? Chart.NowBPM : Chart.BpmEvents[cache.Section].Value;
+                    distance = (data.AbsTime - NowTime) / (240 / bpm);
                     scroll = cache.JiroScroll[PlayData::JiroLaneOf(branch)] * Config.ChartSpeed;
                 }
                 else {
@@ -797,11 +811,6 @@ void Game::PlayingDraw() {
                 _ret.X = Chart.ScrollPxFast(data, scrollframe, unit);
             }
 
-            Pos2D<float> SkinPos = {
-                    Skin.Base->Playing.Image.Lane.Size.Width,
-                    Skin.Base->Playing.Image.Lane.Size.Height
-            };
-
             _ret = {
                     _ret.X + NoteOrigin.X,
                     _ret.Y + NoteOrigin.Y
@@ -828,6 +837,15 @@ void Game::PlayingDraw() {
                 std::arg(std::complex<double>{ n0.real() * 1, n0.imag() * 1 }),
                 std::arg(std::complex<double>{ n0.real() * -1, n0.imag() * 1 })
         };
+        double cornerTheta = std::numeric_limits<double>::quiet_NaN();
+        auto setCorners = [&](double theta) {
+            if (theta == cornerTheta) { return; }
+            n1 = std::polar(n0r, narr[0] + theta);
+            n2 = std::polar(n0r, narr[1] + theta);
+            n3 = std::polar(n0r, narr[2] + theta);
+            n4 = std::polar(n0r, narr[3] + theta);
+            cornerTheta = theta;
+        };
 
         SetDrawBranchArea(DelayPos);
 
@@ -849,6 +867,15 @@ void Game::PlayingDraw() {
             // 音符でも小節線でもない (空白・命令だけの位置) は描かない
             if (data.NoteType == '0' && !data.BarlineDisplay) { continue; }
 
+            bool NoteBranch = data.IsBranch == Chart.NowBranchFlag || data.IsBranch == BranchType::Null;
+            // 次郎形式: 次の分岐の区間の音符は、決まった分岐 (JiroNext) のものを先に表示する
+            if (Config.JiroChartMode && data.IsBranch != BranchType::Null && data.IsBranch != BranchType::NotDisplay) {
+                NoteBranch = data.AbsTime >= Chart.JiroUpcomingStart ? data.IsBranch == Chart.JiroNext : data.IsBranch == Chart.NowBranchFlag;
+            }
+
+            // アニメーション中以外は、表示しない分岐の位置を求める必要がない。
+            if (!NoteBranch && Chart.NowBranchAnimation == ABranchType::Null) { continue; }
+
             double BranchDelayPos = 0.0;
 
             NotePos = GetNotePos(data);
@@ -858,14 +885,6 @@ void Game::PlayingDraw() {
                     || NotePos.Y < Skin.SimulationRect.Top - cullmargin || NotePos.Y > Skin.SimulationRect.Bottom + cullmargin)) {
                 continue;
             }
-            const double NoteTheta = atan2(data.Scrolli, data.Scroll);
-
-            bool NoteBranch = data.IsBranch == Chart.NowBranchFlag || data.IsBranch == BranchType::Null;
-            // 次郎形式: 次の分岐の区間の音符は、決まった分岐 (JiroNext) のものを先に表示する
-            if (Config.JiroChartMode && data.IsBranch != BranchType::Null && data.IsBranch != BranchType::NotDisplay) {
-                NoteBranch = data.AbsTime >= Chart.JiroUpcomingStart ? data.IsBranch == Chart.JiroNext : data.IsBranch == Chart.NowBranchFlag;
-            }
-
             switch (Chart.NowBranchAnimation) {
             case ABranchType::Normal_Expert:
                 if (data.IsBranch == BranchType::Normal) { NoteBranch = true; BranchDelayPos += NoteBranchMotion; }
@@ -964,10 +983,7 @@ void Game::PlayingDraw() {
                     double RollTheta = std::arg(cdnote);
                     facing = std::polar(n0.real() - 3, RollTheta);
 
-                    n1 = std::polar(n0r, narr[0] + RollTheta);
-                    n2 = std::polar(n0r, narr[1] + RollTheta);
-                    n3 = std::polar(n0r, narr[2] + RollTheta);
-                    n4 = std::polar(n0r, narr[3] + RollTheta);
+                    setCorners(RollTheta);
 
                     gfx::DrawTextureQuad(Skin.Base->Playing.Image.Note.Handles[BigRollFlag ? 9 : 6], numeric::Cast<float>(cnote.X + facing.real() + n1.real()), numeric::Cast<float>(cnote.Y + facing.imag() + n1.imag()), numeric::Cast<float>(dnote.X - facing.real() + n2.real()), numeric::Cast<float>(dnote.Y - facing.imag() + n2.imag()), numeric::Cast<float>(dnote.X - facing.real() + n3.real()), numeric::Cast<float>(dnote.Y - facing.imag() + n3.imag()), numeric::Cast<float>(cnote.X + facing.real() + n4.real()), numeric::Cast<float>(cnote.Y + facing.imag() + n4.imag()));
                     gfx::DrawTextureQuad(Skin.Base->Playing.Image.Note.Handles[BigRollFlag ? 10 : 7], numeric::Cast<float>(dnote.X + n1.real()), numeric::Cast<float>(dnote.Y + n1.imag()), numeric::Cast<float>(dnote.X + n2.real()), numeric::Cast<float>(dnote.Y + n2.imag()), numeric::Cast<float>(dnote.X + n3.real()), numeric::Cast<float>(dnote.Y + n3.imag()), numeric::Cast<float>(dnote.X + n4.real()), numeric::Cast<float>(dnote.Y + n4.imag()));
@@ -996,13 +1012,9 @@ void Game::PlayingDraw() {
                 if (InRange(NotePos.X, NotePos.Y)) {
 
                     bool KusudamaFlag = data.NoteType == '9';
-
+                    const double NoteTheta = atan2(data.Scrolli, data.Scroll);
                     facing = std::polar(n0.real() * 2, NoteTheta);
-
-                    n1 = std::polar(n0r, narr[0] + NoteTheta);
-                    n2 = std::polar(n0r, narr[1] + NoteTheta);
-                    n3 = std::polar(n0r, narr[2] + NoteTheta);
-                    n4 = std::polar(n0r, narr[3] + NoteTheta);
+                    setCorners(NoteTheta);
 
                     gfx::DrawTextureQuad(Skin.Base->Playing.Image.Note.Handles[KusudamaFlag ? 13 : 11], numeric::Cast<float>(NotePos.X + n1.real()), numeric::Cast<float>(NotePos.Y + n1.imag()), numeric::Cast<float>(NotePos.X + n2.real()), numeric::Cast<float>(NotePos.Y + n2.imag()), numeric::Cast<float>(NotePos.X + n3.real()), numeric::Cast<float>(NotePos.Y + n3.imag()), numeric::Cast<float>(NotePos.X + n4.real()), numeric::Cast<float>(NotePos.Y + n4.imag()));
                     gfx::DrawTextureQuad(Skin.Base->Playing.Image.Note.Handles[KusudamaFlag ? 14 : 12], numeric::Cast<float>(NotePos.X + facing.real() + n1.real()), numeric::Cast<float>(NotePos.Y + facing.imag() + n1.imag()), numeric::Cast<float>(NotePos.X + facing.real() + n2.real()), numeric::Cast<float>(NotePos.Y + facing.imag() + n2.imag()), numeric::Cast<float>(NotePos.X + facing.real() + n3.real()), numeric::Cast<float>(NotePos.Y + facing.imag() + n3.imag()), numeric::Cast<float>(NotePos.X + facing.real() + n4.real()), numeric::Cast<float>(NotePos.Y + facing.imag() + n4.imag()));
@@ -1850,7 +1862,7 @@ void Game::PlayingProc() {
             switch (data.NoteType) {
             case '3':
             case '4':
-                if(data.BigNoteTime==0) { data.BigNoteTime=nowtime;data.BigNoteLane=hitLane;return; }
+                if(data.BigNoteTime==0) { data.BigNoteTime=nowtime;data.BigNoteLane=static_cast<int8_t>(hitLane);return; }
                 if(hitLane<0 || hitLane==data.BigNoteLane) return;
                 emphasizeHit=true;
                 break;

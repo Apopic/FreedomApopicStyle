@@ -10,7 +10,7 @@
 
     // 編集画面のボタンの絵 (None は文字のボタン)
     Scene EditorReturnScene=Scene::ModeSelect;
-    enum class EditorIcon { None, Save, Test, Close, Play, Stop, Undo, Redo, Insert, Delete, Fold, Unfold, AudioLength, DemoStart, WaveAlign, Header, Command, Gimmick, Estimate, Left, Right, Note, CommandDelete, BpmAnalyze, JiroFix, Select, Copy, Cut, Paste, SpeedDown, SpeedUp, SpeedValue, JiroPreview, TaikoSound, Visible, Hidden };
+    enum class EditorIcon : uint8_t { None, Save, Test, Close, Play, Stop, Undo, Redo, Insert, Delete, Fold, Unfold, AudioLength, DemoStart, WaveAlign, Header, Command, Gimmick, Estimate, Left, Right, Note, CommandDelete, BpmAnalyze, JiroFix, Select, Copy, Cut, Paste, SpeedDown, SpeedUp, SpeedValue, JiroPreview, TaikoSound, Visible, Hidden };
     struct EditorButton {
         UIRect Rect;
         std::string Label;              // 絵のボタンでは名前 (マウスを乗せると出す)
@@ -339,7 +339,15 @@
         std::map<std::tuple<int,int64_t,int64_t>,int> BalloonCounts;
         struct Measure { std::vector<std::pair<double, double>> Map; };    // (位置 0～1, 時刻 ms)
         std::vector<Measure> Measures;
-        struct Note { double Time; char Type; double End=0; int Hits=0; };
+        struct Note {
+            double Time;
+            double End = 0;
+            int Hits = 0;
+            char Type;
+            // 呼び出し側の Time, Type, End, Hits の順序を保ち、配置だけを詰める。
+            Note(double time, char type, double end = 0, int hits = 0) : Time(time), End(end), Hits(hits), Type(type) {}
+        };
+        static_assert(sizeof(Note) <= 24);
         std::vector<Note> Notes;        // 時刻順
         double TimeAt(int m, double pos) const {
             if (m < 0 || m >= (int)Measures.size() || Measures[m].Map.empty()) { return 0; }

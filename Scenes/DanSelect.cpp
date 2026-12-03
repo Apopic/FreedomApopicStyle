@@ -181,7 +181,7 @@ void Game::DanSelectProc() {
 #endif
     // マウスと Android のタップ・スワイプ。
     {
-        const auto slot = HitTestSongSelectBox((float)pointer.X, (float)pointer.Y);
+        const auto slot = pointer.LeftPressed ? HitTestSongSelectBox((float)pointer.X, (float)pointer.Y) : std::nullopt;
         const int hit = slot ? SongSelectWrapIndex(*slot) : -1;
         if (hit >= 0 && pointer.LeftPressed) {
             if (*slot == (int)SongSelectScrollTarget) { DonInputProc(); }

@@ -44,21 +44,22 @@
         }
     };
     RateCounter FpsCounter;
-    // フレームの内訳の最大 (0.5 秒ごと)。ViewDebug で、どこでフレームが遅れたかを見るため
-    struct SpikeCounter {
-        double Draw = 0, Proc = 0, Present = 0;           // 区間内の最大 (ms)
-        double LastDraw = 0, LastProc = 0, LastPresent = 0;
-        std::chrono::steady_clock::time_point WindowStart = std::chrono::steady_clock::now();
-        void Add(double& slot, double ms) { slot = std::max(slot, ms); }
-        void Roll() {
+    // 入力と同じスレッドで、保守処理を順に少しずつ実行する。
+    std::chrono::steady_clock::time_point MaintenanceNext{};
+    unsigned MaintenancePhase = 0;
+    std::string DebugOverlayText;
+    std::chrono::steady_clock::time_point DebugOverlayNext{};
+    Scene DebugOverlayScene = Scene::Null;
+    // 高速入力の描画タイミング調整に必要な、表示間隔の確認だけを行う。
+    struct PresentationCadence {
+        std::chrono::steady_clock::time_point LastShown = std::chrono::steady_clock::now();
+        bool Frame(double periodms) {
             const auto now = std::chrono::steady_clock::now();
-            if (now - WindowStart < std::chrono::milliseconds(500)) { return; }
-            LastDraw = Draw; LastProc = Proc; LastPresent = Present;
-            Draw = Proc = Present = 0;
-            WindowStart = now;
+            const double gap = std::chrono::duration<double, std::milli>(now - LastShown).count();
+            LastShown = now;
+            return periodms > 0 && gap > periodms * 1.5;
         }
-    };
-    SpikeCounter Spikes;
+    } PresentCadence;
 
     libarrier::Timer DrawTimer;
     double BackDrawTime = 1;

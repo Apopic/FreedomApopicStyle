@@ -47,6 +47,30 @@ namespace txt {
             std::list<std::string>::iterator Age;
         };
         struct Registered { std::string Path; ComPtr<IDWriteFontCollection> Collection; };
+        struct KeyView { int Handle; std::string_view Text; };
+        // 検索時はハンドルと文字列のビューを渡す。長い曲名などで毎回キーのメモリを確保しない。
+        struct KeyHash {
+            using is_transparent = void;
+            size_t operator()(KeyView k) const {
+                const size_t h = std::hash<int>{}(k.Handle);
+                return h ^ (std::hash<std::string_view>{}(k.Text) + size_t{0x9e3779b9} + (h << 6) + (h >> 2));
+            }
+            size_t operator()(std::string_view k) const {
+                int handle;
+                std::memcpy(&handle, k.data(), sizeof(handle));
+                return (*this)(KeyView{ handle, k.substr(sizeof(handle) + 1) });
+            }
+        };
+        struct KeyEqual {
+            using is_transparent = void;
+            bool operator()(std::string_view a, std::string_view b) const { return a == b; }
+            bool operator()(std::string_view a, KeyView b) const {
+                int handle;
+                std::memcpy(&handle, a.data(), sizeof(handle));
+                return handle == b.Handle && a.substr(sizeof(handle) + 1) == b.Text;
+            }
+            bool operator()(KeyView a, std::string_view b) const { return (*this)(b, a); }
+        };
 
         bool Initialized = false;
         ComPtr<IDWriteFactory> Factory;
@@ -62,9 +86,9 @@ namespace txt {
         UINT ScratchW = 0, ScratchH = 0;
 
         std::vector<FontEntry> Fonts;
-        std::unordered_map<std::string, TextEntry> Texts;     // キー: ハンドル + '\0' + 文字列
+        std::unordered_map<std::string, TextEntry, KeyHash, KeyEqual> Texts;     // キー: ハンドル + '\0' + 文字列
         std::list<std::string> Ages;                          // 前ほど最近使った
-        std::unordered_map<std::string, int> Widths;
+        std::unordered_map<std::string, int, KeyHash, KeyEqual> Widths;
         std::vector<Registered> RegisteredFonts;
         size_t TextBytes = 0;
         // 消した文字のテクスチャを大きさの区分ごとに取っておき、次の文字で使い回す (GPU の確保は重いので)
@@ -204,11 +228,11 @@ namespace txt {
             return gfx::SubTexture(t, 0, 0, (float)w, (float)h);
         }
         TextEntry* GetText(int handle, std::string_view text) {
-            const std::string k = Key(handle, text);
-            if (auto it = Texts.find(k); it != Texts.end()) {
+            if (auto it = Texts.find(KeyView{ handle, text }); it != Texts.end()) {
                 Ages.splice(Ages.begin(), Ages, it->second.Age);
                 return &it->second;
             }
+            const std::string k = Key(handle, text);
             while (!Texts.empty() && (Texts.size() >= MaxTexts || TextBytes >= MaxTextBytes)) { EvictOldest(); }
             const auto& f = Fonts[(size_t)handle];
             ComPtr<IDWriteTextLayout> layout = Layout(f, text);
@@ -372,8 +396,7 @@ namespace txt {
             }
             return widest;
         }
-        std::string k = Key(handle, text);
-        if (auto it = Widths.find(k); it != Widths.end()) { return it->second; }
+        if (auto it = Widths.find(KeyView{ handle, text }); it != Widths.end()) { return it->second; }
         ComPtr<IDWriteTextLayout> layout = Layout(Fonts[(size_t)handle], text);
         int w = 0;
         if (layout) {
@@ -382,7 +405,7 @@ namespace txt {
             w = (int)std::lround(m.widthIncludingTrailingWhitespace / RasterScale);
         }
         if (Widths.size() >= MaxWidths) { Widths.clear(); }
-        Widths.emplace(std::move(k), w);
+        Widths.emplace(Key(handle, text), w);
         return w;
     }
 

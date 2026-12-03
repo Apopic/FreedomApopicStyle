@@ -1293,7 +1293,7 @@ struct TouchData {
 
 #endif
 
-enum class BranchType {
+enum class BranchType : uint8_t {
     Null,
     Normal,
     Expert,
@@ -1301,14 +1301,14 @@ enum class BranchType {
     NotDisplay,
 };
 
-enum class IfBranchType {
+enum class IfBranchType : uint8_t {
     Null,
     Perfect,
     Roll,
     Score,
 };
 
-enum class ABranchType {
+enum class ABranchType : uint8_t {
     Null,
     Normal_Expert,
     Normal_Master,
@@ -1318,7 +1318,7 @@ enum class ABranchType {
     Master_Expert,
 };
 
-enum class JudgeType {
+enum class JudgeType : int8_t {
     None = -1,
     Good,
     Ok,
@@ -1365,7 +1365,6 @@ struct RollData {
 
 struct JudgeData {
 
-    JudgeType HitJudge = JudgeType::None;
     BranchJudge Branch = BranchJudge();
     RollData Rolls = RollData();
     uint64_t Score = 0;
@@ -1379,6 +1378,7 @@ struct JudgeData {
     double ScoreRateGood = 0.0;
     double ScoreRateOk = 0.0;
     double Accuracy = 0;
+    JudgeType HitJudge = JudgeType::None;
     char NoteType = '\0';
 
     void Hit(JudgeType type, uint64_t addscore, char note) {

@@ -34,9 +34,14 @@ void Game::ResetDemoSong() {
     // 読み込み中の DeleteSoundMem は待機することがあるので、選曲操作では解放しない。
     if (DemoSong.Handle != -1 && snd::IsReady(DemoSong.Handle)) { DemoSong.Stop(); }
     DemoLoadFailed = false;
+    DemoPollNext = {};
 }
 
 void Game::UpdateDemoSong(const ChartData& selected) {
+    // 試聴の完了・ループ確認は 10ms 周期で十分。入力周期ごとに音声ミキサーのロックを何度も取得しない。
+    const auto now = std::chrono::steady_clock::now();
+    if (now < DemoPollNext) { return; }
+    DemoPollNext = now + std::chrono::milliseconds(10);
     const std::string path = selected.SongPath.string();
     // 非同期の展開が終わるまで待つ。展開に失敗した音 (データが無い) は失敗として扱う
     if (DemoSong.Handle != -1 && !snd::IsReady(DemoSong.Handle)) { return; }
@@ -273,10 +278,13 @@ void Game::ChartWatchUpdate() {
     const auto now = std::chrono::steady_clock::now();
     if (ChartWatchTask.valid() || now - ChartWatchLast < std::chrono::milliseconds(750)) { return; }
     ChartWatchLast = now;
-    std::vector<fs::path> roots;
-    for (const auto& directory : Config.SongDirectories) { roots.push_back(ResolveSongDirectory(directory)); }
-    ChartWatchTaskGeneration = ChartWatchGeneration;
-    ChartWatchTask = std::async(std::launch::async, [roots = std::move(roots)] { return catalog::Scan(roots); });
+    try {
+        std::vector<fs::path> roots;
+        for (const auto& directory : Config.SongDirectories) { roots.push_back(ResolveSongDirectory(directory)); }
+        ChartWatchTaskGeneration = ChartWatchGeneration;
+        ChartWatchTask = std::async(std::launch::async, [roots = std::move(roots)] { return catalog::Scan(roots); });
+    }
+    catch (const std::exception&) { /* スレッドを作れない時も選曲を続け、次の周期に再試行する */ }
 }
 
 bool Game::SkinReloadSafe() const {
@@ -702,11 +710,17 @@ void Game::FileImport() {
     // DxLib 側で別モードで初期化済みの場合 RPC_E_CHANGED_MODE になるが、COM 自体は使える
     const bool NeedUninitialize = SUCCEEDED(hr);
     if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) { return; }
+    struct ComScope {
+        bool Enabled;
+        ~ComScope() { if (Enabled) { CoUninitialize(); } }
+    } comScope{ NeedUninitialize };
+    const auto releaseCom = [](IUnknown* p) { if (p) { p->Release(); } };
 
     IFileOpenDialog* pFileOpen = nullptr;
     hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_ALL, IID_PPV_ARGS(&pFileOpen));
 
     if (SUCCEEDED(hr)) {
+        const std::unique_ptr<IFileOpenDialog, decltype(releaseCom)> dialogGuard(pFileOpen, releaseCom);
         DWORD dwOptions;
         if (SUCCEEDED(pFileOpen->GetOptions(&dwOptions))) {
             pFileOpen->SetOptions(dwOptions | FOS_PICKFOLDERS);
@@ -721,18 +735,14 @@ void Game::FileImport() {
         if (SUCCEEDED(pFileOpen->Show(NULL))) {
             IShellItem* pItem = nullptr;
             if (SUCCEEDED(pFileOpen->GetResult(&pItem))) {
+                const std::unique_ptr<IShellItem, decltype(releaseCom)> itemGuard(pItem, releaseCom);
                 PWSTR pszPath = nullptr;
                 if (SUCCEEDED(pItem->GetDisplayName(SIGDN_FILESYSPATH, &pszPath))) {
+                    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> pathGuard(pszPath, &CoTaskMemFree);
                     ImportFolderPath = pszPath;
-                    CoTaskMemFree(pszPath);
                 }
-                pItem->Release();
             }
         }
-        pFileOpen->Release();
-    }
-    if (NeedUninitialize) {
-        CoUninitialize();
     }
 
     // ダイアログをキャンセルした場合は何もしない (空パスだとカレントディレクトリへ書き込んでしまう)

@@ -155,11 +155,7 @@ namespace gfx {
         D3D12_GPU_DESCRIPTOR_HANDLE SrvGpu(uint32_t i) { auto h = S.SrvHeap->GetGPUDescriptorHandleForHeapStart(); h.ptr += (UINT64)i * S.SrvInc; return h; }
         D3D12_CPU_DESCRIPTOR_HANDLE RtvCpu(uint32_t i) { auto h = S.RtvHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * S.RtvInc; return h; }
         size_t AlignUp(size_t v, size_t a) { return (v + a - 1) / a * a; }
-        uint32_t Pack(float r, float g, float b, float a) {
-            auto q = [](float v) { return (uint32_t)std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f); };
-            return q(r) | (q(g) << 8) | (q(b) << 16) | (q(a) << 24);
-        }
-        float Alpha() { return (S.Mode == Blend::None ? 255 : std::clamp(S.Param, 0, 255)) / 255.0f; }
+        uint32_t AlphaByte() { return (uint32_t)(S.Mode == Blend::None ? 255 : S.Param); }
         int PsoFor(Blend b) {
             switch (b) {
             case Blend::Add: return PsoAdd;
@@ -334,6 +330,19 @@ namespace gfx {
         }
         // 4 隅 (左上・右上・右下・左下) と画像の範囲 (UV) で四角形を 2 つの三角形にして積む
         void EmitQuad(TextureObject* tex, int pso, const float* xy, float u0, float v0, float u1, float v1, uint32_t color, uint32_t add) {
+            // 透明な通常・加算・減算の描画は結果を変えない。乗算と上書きは RGB に影響するので省かない。
+            if ((color >> 24) == 0 && (pso == PsoAlpha || pso == PsoAdd || pso == PsoSub)) { return; }
+            if (const auto* target = TargetObject()) {
+                const float left = S.ClipOn ? (float)std::max(0L, S.Clip.left) : 0.0f;
+                const float top = S.ClipOn ? (float)std::max(0L, S.Clip.top) : 0.0f;
+                const float right = S.ClipOn ? (float)std::min((LONG)target->W, S.Clip.right) : (float)target->W;
+                const float bottom = S.ClipOn ? (float)std::min((LONG)target->H, S.Clip.bottom) : (float)target->H;
+                // 4 頂点すべてが同じ辺の外にある四角形だけ除く。回転した画像や連打の端も保つ。
+                if ((xy[0] < left && xy[2] < left && xy[4] < left && xy[6] < left)
+                    || (xy[0] > right && xy[2] > right && xy[4] > right && xy[6] > right)
+                    || (xy[1] < top && xy[3] < top && xy[5] < top && xy[7] < top)
+                    || (xy[1] > bottom && xy[3] > bottom && xy[5] > bottom && xy[7] > bottom)) { return; }
+            }
             Vertex* v = Reserve(6, tex, pso);
             if (!v) { return; }
             const uint32_t ti = S.Bindless ? tex->Srv : 0;
@@ -343,8 +352,11 @@ namespace gfx {
         }
 
         // ---- 図形 (SDL 版と同じ形: 外側 1px を透明へ薄くしてアンチエイリアスに近づける) ----
-        uint32_t PrimColor(Color c, float alpha) {
-            return Pack(R(c) / 255.0f * S.BrightR / 255.0f, G(c) / 255.0f * S.BrightG / 255.0f, B(c) / 255.0f * S.BrightB / 255.0f, alpha);
+        uint32_t PrimColor(Color c) {
+            // 8bit 色同士の積を最近傍丸めする。float への変換と lround を描画ごとに繰り返さない。
+            return (uint32_t)((R(c) * S.BrightR + 127) / 255)
+                | ((uint32_t)((G(c) * S.BrightG + 127) / 255) << 8)
+                | ((uint32_t)((B(c) * S.BrightB + 127) / 255) << 16) | (AlphaByte() << 24);
         }
         int AddVertex(float x, float y, uint32_t c) { PrimVerts.push_back({ x, y, c }); return (int)PrimVerts.size() - 1; }
         void AddTri(int a, int b, int c) { PrimIndices.push_back(a); PrimIndices.push_back(b); PrimIndices.push_back(c); }
@@ -381,7 +393,7 @@ namespace gfx {
             TextureObject* o = t.Tex.get();
             if (o->W <= 0 || o->H <= 0) { return; }
             const float u0 = t.Src.x / o->W, v0 = t.Src.y / o->H, u1 = (t.Src.x + t.Src.w) / o->W, v1 = (t.Src.y + t.Src.h) / o->H;
-            const uint32_t color = Pack(S.BrightR / 255.0f, S.BrightG / 255.0f, S.BrightB / 255.0f, Alpha());
+            const uint32_t color = (uint32_t)S.BrightR | ((uint32_t)S.BrightG << 8) | ((uint32_t)S.BrightB << 16) | (AlphaByte() << 24);
             const uint32_t add = (uint32_t)S.AddR | ((uint32_t)S.AddG << 8) | ((uint32_t)S.AddB << 16);
             EmitQuad(o, PsoFor(S.Mode), xy, u0, v0, u1, v1, color, add);
         }
@@ -842,13 +854,13 @@ float4 PS(PSIn i) : SV_Target {
     void SetAddColor(int r, int g, int b) { S.AddR = std::clamp(r, 0, 255); S.AddG = std::clamp(g, 0, 255); S.AddB = std::clamp(b, 0, 255); }
 
     void Line(float x1, float y1, float x2, float y2, Color color, float thickness) {
-        Strip(x1, y1, x2, y2, thickness, PrimColor(color, Alpha()));
+        Strip(x1, y1, x2, y2, thickness, PrimColor(color));
         FlushPrim();
     }
     void Box(float l, float t, float r, float b, Color color, bool fill, float thickness) {
         if (r < l) { std::swap(l, r); }
         if (b < t) { std::swap(t, b); }
-        const uint32_t c = PrimColor(color, Alpha());
+        const uint32_t c = PrimColor(color);
         if (fill) {
             const int a = AddVertex(l, t, c), b1 = AddVertex(r, t, c), c1 = AddVertex(r, b, c), d = AddVertex(l, b, c);
             AddTri(a, b1, c1); AddTri(a, c1, d);
@@ -862,7 +874,7 @@ float4 PS(PSIn i) : SV_Target {
     }
     void Oval(float cx, float cy, float rx, float ry, int segments, Color color, bool fill, float thickness) {
         segments = std::clamp(segments, 8, 256);
-        const uint32_t c = PrimColor(color, Alpha());
+        const uint32_t c = PrimColor(color);
         const uint32_t edge = c & 0x00FFFFFFu;
         constexpr float pi2 = 6.28318530718f;
         if (fill) {
@@ -887,7 +899,7 @@ float4 PS(PSIn i) : SV_Target {
     }
     void Circle(float cx, float cy, float r, int segments, Color color, bool fill, float thickness) { Oval(cx, cy, r, r, segments, color, fill, thickness); }
     void Triangle(float x1, float y1, float x2, float y2, float x3, float y3, Color color, bool fill) {
-        const uint32_t c = PrimColor(color, Alpha());
+        const uint32_t c = PrimColor(color);
         if (fill) { AddTri(AddVertex(x1, y1, c), AddVertex(x2, y2, c), AddVertex(x3, y3, c)); }
         else { Strip(x1, y1, x2, y2, 1, c); Strip(x2, y2, x3, y3, 1, c); Strip(x3, y3, x1, y1, 1, c); }
         FlushPrim();
@@ -1121,6 +1133,7 @@ namespace win {
         if (o->W <= 0 || o->H <= 0) { return; }
         const float xy[8] = { l, tp, r, tp, r, b, l, b };
         const float u0 = t.Src.x / o->W, v0 = t.Src.y / o->H, u1 = (t.Src.x + t.Src.w) / o->W, v1 = (t.Src.y + t.Src.h) / o->H;
-        EmitQuad(o, PsoAlpha, xy, u0, v0, u1, v1, Pack(R(color) / 255.0f, G(color) / 255.0f, B(color) / 255.0f, std::clamp(alpha, 0, 255) / 255.0f), 0);
+        const uint32_t tint = (uint32_t)R(color) | ((uint32_t)G(color) << 8) | ((uint32_t)B(color) << 16) | ((uint32_t)std::clamp(alpha, 0, 255) << 24);
+        EmitQuad(o, PsoAlpha, xy, u0, v0, u1, v1, tint, 0);
     }
 }

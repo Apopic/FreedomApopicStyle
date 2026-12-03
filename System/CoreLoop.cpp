@@ -247,15 +247,26 @@ void Game::Draw() {
             NowFPS = numeric::Cast<uint64_t>(BackFPS);
             NowDrawTime = BackDrawTime;
         }
-        std::string renderer = gfx::BackendName();
-        std::ranges::transform(renderer, renderer.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
-        if (NowScene == Scene::Playing) {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
+        const auto debugNow = std::chrono::steady_clock::now();
+        // 時刻・TPS を毎フレーム文字画像にすると、計測表示そのものが GPU 転送とラスタライズを増やす。
+        // 計測は従来の周期のまま、表示用の文字列だけ 200ms ごとに更新する。
+        if (DebugOverlayText.empty() || debugNow >= DebugOverlayNext || DebugOverlayScene != NowScene) {
+            DebugOverlayNext = debugNow + std::chrono::milliseconds(200);
+            DebugOverlayScene = NowScene;
+            char debugText[1024];
+            std::string renderer = gfx::BackendName();
+            std::ranges::transform(renderer, renderer.begin(), [](unsigned char ch) { return (char)std::toupper(ch); });
+            if (NowScene == Scene::Playing) {
+                std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s\nNowTime:%lf\nBPM:%lf", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription(), ChartNowTime(1) / Chart.SongSpeed, Chart.NowBPM * Chart.SongSpeed);
+            }
+            else {
+                std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription());
+            }
+            DebugOverlayText = debugText;
         }
-        else {
-            txt::DrawFormat(0, 0, gfx::Rgb(255, 255, 255), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nMax: Draw %.1fms / Proc %.1fms / Present %.1fms\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, Spikes.LastDraw, Spikes.LastProc, Spikes.LastPresent, renderer.c_str(), snd::DeviceDescription());
-        }
+        txt::Draw(txt::DefaultFont(), 0, 0, DebugOverlayText, gfx::Rgb(255, 255, 255));
     }
+    else { DebugOverlayText.clear(); }
     if (NowScene == Scene::Playing) { DrawPlayingBlackout(); }
     else if (NowScene == Scene::Loading) {
         gfx::SetBlend(gfx::Blend::None);
@@ -332,12 +343,20 @@ void Game::Proc() {
     CheckRawInputAlive();
 #endif
     OnlineUpdate();
-    DiscordUpdate();
+    // 協調型の保守タスク。1 回の Proc では 1 種類だけ実行する。
+    // 遅れた分をまとめて実行せず、入力・判定に実行機会を返す。
+    const auto maintenanceNow = std::chrono::steady_clock::now();
+    if (maintenanceNow >= MaintenanceNext) {
+        MaintenanceNext = maintenanceNow + std::chrono::milliseconds(5);
+        switch (MaintenancePhase++ % 3) {
+        case 0: DiscordUpdate(); break;
+        case 1: ChartWatchUpdate(); break;
+        case 2: SkinWatchUpdate(); break;
+        }
+    }
 #ifdef __ANDROID__
     AndroidCheckImport();
 #endif
-    ChartWatchUpdate();
-    SkinWatchUpdate();
 
     // TPS は元の計算方法 (前回の値と今回の間隔から求めた値の平均)。
     // ただし読み込みや画面の切り替え・ウィンドウ操作などで 1 回だけ長く止まった間隔は、処理速度ではないので数えない
@@ -425,8 +444,19 @@ void Game::Main() {
     WaitTimer.Start();
     uint64_t waittime = 0;
     bool drawflag = false;
+    // 高速入力: 垂直同期から FastDrawRate だけ待ってから描くが、遅れたフレームが出た時はこの割合を下げて早めに描き、
+    // 遅れなければ少しずつ元へ戻す (1 度遅れると次の垂直同期にも間に合わず、しばらく半分の速さになるのを防ぐ)
+    double fastScale = 1.0;
     using FrameClock = std::chrono::steady_clock;
     auto nextFrame = FrameClock::now();
+    auto nextInput = nextFrame;
+    // 入力の仕事を描画周期から分離する。追いつくための連続実行はしない。
+    auto inputDue = [&] {
+        const auto now = FrameClock::now();
+        if (now < nextInput) { return false; }
+        nextInput = now + std::chrono::milliseconds(1);
+        return true;
+    };
     int previousTarget = -1;
     auto frameReady = [&] {
         // 垂直同期の周期以下には既存の同期処理を優先する。
@@ -444,13 +474,6 @@ void Game::Main() {
         // 遅れたフレームを一度に取り戻さず、微小な待機誤差だけを吸収する。
         const auto tolerance = std::min(period / 20, std::chrono::duration_cast<FrameClock::duration>(std::chrono::microseconds(500)));
         nextFrame = std::max(nextFrame + period, now + period - tolerance);
-    };
-
-    // かかった時間 (ms) の最大を記録する (ViewDebug の内訳)
-    auto timed = [&](double& slot, auto&& action) {
-        const auto start = FrameClock::now();
-        action();
-        Spikes.Add(slot, std::chrono::duration<double, std::milli>(FrameClock::now() - start).count());
     };
 
     // Android NDK の libc++ でも使える、例外時に停止・join する監視スレッド。
@@ -473,20 +496,21 @@ void Game::Main() {
         if (Config.WaitVSync && Config.FastInput) {
             if (GetVSyncWaitLog() && drawflag) {
                 WaitTimer.Start();
-                waittime = (uint64_t)(1000000000 * Config.FastDrawRate / RefreshRate);
+                waittime = (uint64_t)(1000000000 * Config.FastDrawRate * fastScale / RefreshRate);
                 drawflag = false;
             }
-            timed(Spikes.Proc, [&] { Proc(); });
+            if (inputDue()) { Proc(); }
             if ((uint64_t)WaitTimer.GetElapsed().NanoSecond() > waittime && frameReady()) {
                 beginFrame();
-                timed(Spikes.Draw, [&] { Draw(); });
+                Draw();
 #ifndef __ANDROID__
                 RecorderCapture();
                 RecorderOverlay();
                 RecorderPromptProc();
 #endif
-                timed(Spikes.Present, [&] { gfx::Present(); });
-                Spikes.Roll();
+                gfx::Present();
+                if (PresentCadence.Frame(1000.0 / std::max(RefreshRate, 1))) { fastScale = std::max(0.0, fastScale - 0.25); }
+                else { fastScale = std::min(1.0, fastScale + 0.01); }
                 gfx::Clear();
                 WaitTimer.Reset();
                 drawflag = true;
@@ -494,20 +518,22 @@ void Game::Main() {
         }
         else {
             if (!frameReady()) {
-                // 通常モードでは Proc と Draw の従来の順序・頻度を維持する。
+                // 描画待ちの時間を入力・判定のタスクへ返す (高速入力 ON)。
+                if (Config.FastInput && inputDue()) { Proc(); }
                 std::this_thread::sleep_for(std::chrono::microseconds(200));
                 continue;
             }
             beginFrame();
-            timed(Spikes.Draw, [&] { Draw(); });
+            Draw();
 #ifndef __ANDROID__
             RecorderCapture();
             RecorderOverlay();
             RecorderPromptProc();
 #endif
-            timed(Spikes.Proc, [&] { Proc(); });
-            timed(Spikes.Present, [&] { gfx::Present(); });
-            Spikes.Roll();
+            if (!Config.FastInput || inputDue()) { Proc(); }
+            gfx::Present();
+            PresentCadence.Frame(Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
+                : Config.FrameRate > 0 ? 1000.0 / Config.FrameRate : 0.0);
             gfx::Clear();
         }
     }

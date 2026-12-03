@@ -548,7 +548,11 @@ void Game::SongSelectProc() {
         ResetDemoSong();
         };
     if (!IsCourseSelect) {
-        const auto hitSlot = HitTestSongSelectBox(static_cast<float>(pointer.X), static_cast<float>(pointer.Y));
+        bool needsHitTest = pointer.LeftPressed;
+#ifdef __ANDROID__
+        needsHitTest = needsHitTest || pointer.RightPressed;
+#endif
+        const auto hitSlot = needsHitTest ? HitTestSongSelectBox(static_cast<float>(pointer.X), static_cast<float>(pointer.Y)) : std::nullopt;
         const int hit = hitSlot ? SongSelectWrapIndex(*hitSlot) : -1;
         if (hit >= 0 && pointer.LeftPressed) {
             if (*hitSlot == static_cast<int>(SongSelectScrollTarget)) { DonInputProc(); }
@@ -598,11 +602,9 @@ void Game::SongSelectProc() {
         auto anyHeld = [](const std::vector<int>& keys) {
             return std::ranges::any_of(keys, [](int k) { return k >= 0 && k < 256 && __gotkeyboardinput[k] != 0; });
         };
-        std::vector<int> leftKeys = Config.KaInputLeft, rightKeys = Config.KaInputRight;
-        leftKeys.push_back(VK_LEFT);
-        rightKeys.push_back(VK_RIGHT);
         static bool bothBefore = false;
-        const bool both = anyHeld(leftKeys) && anyHeld(rightKeys);
+        const bool both = (anyHeld(Config.KaInputLeft) || __gotkeyboardinput[VK_LEFT] != 0)
+            && (anyHeld(Config.KaInputRight) || __gotkeyboardinput[VK_RIGHT] != 0);
         const bool closeGenre = both && !bothBefore && !IsCourseSelect;
         bothBefore = both;
         if (closeGenre) {

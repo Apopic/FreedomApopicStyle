@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <fstream>
 #include <filesystem>
 #include <mutex>
@@ -57,7 +58,9 @@ namespace snd {
         }
 
         std::shared_ptr<Pcm> FromInterleaved(float* data, uint64_t frames, int channels, int rate) {
-            if (!data || frames == 0 || channels <= 0) { return nullptr; }
+            if (!data || frames == 0 || channels <= 0 || rate <= 0
+                || frames > std::numeric_limits<size_t>::max() / (size_t)channels
+                || frames > std::vector<float>{}.max_size() / (size_t)std::min(channels, 2)) { return nullptr; }
             auto p = std::make_shared<Pcm>();
             p->Rate = rate;
             p->Channels = std::min(channels, 2);
@@ -71,10 +74,14 @@ namespace snd {
             if (!bytes || size < 4) { return nullptr; }
             std::shared_ptr<Pcm> out;
             if (std::memcmp(bytes, "OggS", 4) == 0) {
+                if (size > (size_t)std::numeric_limits<int>::max()) { return nullptr; }
                 int channels = 0, rate = 0;
                 short* shorts = nullptr;
                 const int frames = stb_vorbis_decode_memory(bytes, (int)size, &channels, &rate, &shorts);
-                if (frames > 0 && shorts) {
+                // Samples の確保などで例外が出ても、デコーダーのバッファを必ず解放する。
+                const std::unique_ptr<short, decltype(&std::free)> decoded(shorts, &std::free);
+                if (frames > 0 && shorts && channels > 0 && rate > 0
+                    && (size_t)frames <= std::vector<float>{}.max_size() / (size_t)std::min(channels, 2)) {
                     out = std::make_shared<Pcm>();
                     out->Rate = rate;
                     out->Channels = std::min(channels, 2);
@@ -83,28 +90,27 @@ namespace snd {
                         for (int c = 0; c < out->Channels; ++c) { out->Samples[(size_t)f * out->Channels + c] = shorts[(size_t)f * channels + c] / 32768.0f; }
                     }
                 }
-                free(shorts);
                 return out;
             }
             if (std::memcmp(bytes, "fLaC", 4) == 0) {
                 unsigned int ch = 0, rate = 0; drflac_uint64 frames = 0;
                 float* data = drflac_open_memory_and_read_pcm_frames_f32(bytes, size, &ch, &rate, &frames, nullptr);
-                out = FromInterleaved(data, frames, (int)ch, (int)rate);
-                drflac_free(data, nullptr);
-                return out;
+                const auto release = [](float* p) { drflac_free(p, nullptr); };
+                const std::unique_ptr<float, decltype(release)> decoded(data, release);
+                return FromInterleaved(decoded.get(), frames, (int)ch, (int)rate);
             }
             if (std::memcmp(bytes, "RIFF", 4) == 0 || std::memcmp(bytes, "RF64", 4) == 0) {
                 unsigned int ch = 0, rate = 0; drwav_uint64 frames = 0;
                 float* data = drwav_open_memory_and_read_pcm_frames_f32(bytes, size, &ch, &rate, &frames, nullptr);
-                out = FromInterleaved(data, frames, (int)ch, (int)rate);
-                drwav_free(data, nullptr);
-                return out;
+                const auto release = [](float* p) { drwav_free(p, nullptr); };
+                const std::unique_ptr<float, decltype(release)> decoded(data, release);
+                return FromInterleaved(decoded.get(), frames, (int)ch, (int)rate);
             }
             drmp3_config cfg{}; drmp3_uint64 frames = 0;
             float* data = drmp3_open_memory_and_read_pcm_frames_f32(bytes, size, &cfg, &frames, nullptr);
-            out = FromInterleaved(data, frames, (int)cfg.channels, (int)cfg.sampleRate);
-            drmp3_free(data, nullptr);
-            return out;
+            const auto release = [](float* p) { drmp3_free(p, nullptr); };
+            const std::unique_ptr<float, decltype(release)> decoded(data, release);
+            return FromInterleaved(decoded.get(), frames, (int)cfg.channels, (int)cfg.sampleRate);
         }
         std::vector<unsigned char> ReadFile(const std::string& path) {
             std::ifstream in(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary | std::ios::ate);
@@ -161,11 +167,19 @@ namespace snd {
         if (!pcm || pcm->Rate <= 0 || pcm->Channels < 1 || pcm->Channels > 2 || pcm->Samples.size() % pcm->Channels || pcm->Frames() <= 0) { return -1; }
         std::shared_ptr<const Pcm> retired;
         std::lock_guard lock(Lock);
-        const int h = Allocate(retired);
+        int h;
+        try { h = Allocate(retired); }
+        catch (...) { return -1; }
         auto& s = Sounds[(size_t)h];
-        s.Used = true;
-        s.Data = std::move(pcm);
-        s.Voices.assign((size_t)std::clamp(voices, 1, 64), Voice{});
+        try {
+            s.Voices.assign((size_t)std::clamp(voices, 1, 64), Voice{});
+            s.Data = std::move(pcm);
+            s.Used = true;
+        }
+        catch (...) {
+            s.Used = false;
+            return -1;
+        }
         return h;
     }
     int Load(const std::string& path, int voices) { return Create(Decode(path), voices); }
@@ -173,23 +187,36 @@ namespace snd {
     int LoadAsync(const std::string& path, int voices) {
         std::shared_ptr<const Pcm> retired;
         std::lock_guard lock(Lock);
-        const int h = Allocate(retired);
+        int h;
+        try { h = Allocate(retired); }
+        catch (...) { return -1; }
         auto& s = Sounds[(size_t)h];
-        s.Used = true;
-        s.Voices.assign((size_t)std::clamp(voices, 1, 64), Voice{});
-        s.Ready = std::make_shared<std::atomic_bool>(false);
-        auto ready = s.Ready;
-        s.Loader = std::thread([h, path, ready] {
-            std::shared_ptr<Pcm> pcm;
-            try { pcm = Decode(path); } catch (...) { /* Publish a failed load instead of terminating the worker. */ }
-            std::lock_guard lock(Lock);
-            if (Valid(h) && Sounds[(size_t)h].Ready == ready) {
-                auto& sound=Sounds[(size_t)h];
-                sound.Data=std::move(pcm);
-                if (!sound.Data) { for (auto& voice:sound.Voices) { voice.Playing=false; } }
-            }
-            ready->store(true);
-        });
+        try {
+            s.Used = true;
+            s.Voices.assign((size_t)std::clamp(voices, 1, 64), Voice{});
+            s.Ready = std::make_shared<std::atomic_bool>(false);
+            auto ready = s.Ready;
+            // const 参照をそのまま捕捉せず、移動できる文字列を所有する。
+            // std::thread へラムダを渡す時の再コピーと、その最中の確保失敗を避ける。
+            s.Loader = std::thread([h, path = std::string(path), ready] {
+                std::shared_ptr<Pcm> pcm;
+                try { pcm = Decode(path); } catch (...) { /* Publish a failed load instead of terminating the worker. */ }
+                std::lock_guard lock(Lock);
+                if (Valid(h) && Sounds[(size_t)h].Ready == ready) {
+                    auto& sound=Sounds[(size_t)h];
+                    sound.Data=std::move(pcm);
+                    if (!sound.Data) { for (auto& voice:sound.Voices) { voice.Playing=false; } }
+                }
+                ready->store(true);
+            });
+        }
+        catch (...) {
+            // スレッド・波形枠を用意できなかった時に、永遠に未完了のハンドルを残さない。
+            s.Used = false;
+            s.Ready.reset();
+            s.Voices.clear();
+            return -1;
+        }
         return h;
     }
     int Duplicate(int handle) {

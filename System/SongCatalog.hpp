@@ -605,6 +605,7 @@
 
     SoundData DemoSong = SoundData();
     bool DemoLoadFailed = false;
+    std::chrono::steady_clock::time_point DemoPollNext{};
     void ResetDemoSong();
     void UpdateDemoSong(const ChartData& selected);
 
