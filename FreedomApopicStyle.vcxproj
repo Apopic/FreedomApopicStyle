@@ -105,11 +105,12 @@
     <ClCompile Include="SystemCommon.cpp" />
     <ClCompile Include="Platform\Audio.cpp" />
     <ClCompile Include="Platform\Movie.cpp" />
+    <ClCompile Include="Platform\GfxShared.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\Win\Gfx.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\Win\Text.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\Win\Sys.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\Win\Image.cpp" Condition="'$(FasBackend)'=='Win'" />
-    <ClCompile Include="Platform\Win\AudioDevice.cpp" Condition="'$(FasBackend)'=='Win'" />
+    <ClCompile Include="Platform\AudioDevice.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\SDL\Gfx.cpp" Condition="'$(FasBackend)'=='SDL'" />
     <ClCompile Include="Platform\SDL\Text.cpp" Condition="'$(FasBackend)'=='SDL'" />
     <ClCompile Include="Platform\SDL\Sys.cpp" Condition="'$(FasBackend)'=='SDL'" />

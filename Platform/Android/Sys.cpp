@@ -1,4 +1,4 @@
-// イベント処理・時刻・タッチ・キー・文字入力 (Android: NativeActivity + native_app_glue)。
+﻿// イベント処理・時刻・タッチ・キー・文字入力 (Android: NativeActivity + native_app_glue)。
 // タッチとキーは AInputQueue から直接受け取り、指の位置は論理解像度 (スキンの解像度) に直して持つ。
 #include "../Sys.hpp"
 #include "../Text.hpp"

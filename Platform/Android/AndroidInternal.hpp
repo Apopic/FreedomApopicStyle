@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 // Android の実装 (Platform/Android) の中だけで共有するもの。ゲームからは使わない。
 #include "../Gfx.hpp"
 #include <cstdint>

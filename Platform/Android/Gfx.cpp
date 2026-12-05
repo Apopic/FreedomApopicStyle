@@ -1,7 +1,8 @@
-// 描画 (Android: EGL + OpenGL ES 3.0)。Windows の Direct3D 12 版 (Platform/Win/Gfx.cpp) と同じ作り:
+﻿// 描画 (Android: EGL + OpenGL ES 3.0)。Windows の Direct3D 12 版 (Platform/Win/Gfx.cpp) と同じ作り:
 // 四角形・図形を 1 本の頂点の列にまとめて送り、テクスチャ・合成モード・描画範囲が変わる時だけ描く。
 // 描画はすべてスキンの解像度の画面用テクスチャ (FBO) に行い、Present でウィンドウへ縦横比を保って拡大する。
 // テクスチャの行 0 は画像の上端 (読み込んだ画像も描画先のテクスチャも同じ向き)。
+#include "../GfxShared.hpp"
 #include "AndroidInternal.hpp"
 #include "../Sys.hpp"
 #include <EGL/egl.h>
@@ -29,6 +30,7 @@
 #include <stb_image_write.h>
 
 namespace gfx {
+    using namespace shared;
     struct TextureObject {
         GLuint Tex = 0, Fbo = 0;
         int W = 0, H = 0;
@@ -37,14 +39,12 @@ namespace gfx {
 
     namespace {
         constexpr size_t MaxBatchVertices = 6 * 16384;
-        enum Pso { PsoOpaque, PsoAlpha, PsoAdd, PsoSub, PsoMul };
         struct Vertex {
             float X, Y, U, V;
             uint32_t Color;     // R8G8B8A8 (明るさ・アルファ)
             uint32_t Add;       // R8G8B8A8 (画像に足す色)
         };
         static_assert(sizeof(Vertex) == 24);
-        struct PrimVertex { float X, Y; uint32_t C; };
 
         struct State {
             bool Alive = false;
@@ -61,10 +61,6 @@ namespace gfx {
             GLuint Program = 0, Vbo = 0, Vao = 0;
             GLint UScale = -1, UOffset = -1;
             int LogicalW = 1280, LogicalH = 720;
-            Blend Mode = Blend::None;
-            int Param = 255;
-            int BrightR = 255, BrightG = 255, BrightB = 255;
-            int AddR = 0, AddG = 0, AddB = 0;
             bool ClipOn = false;
             int ClipL = 0, ClipT = 0, ClipR = 0, ClipB = 0;
             Texture Canvas, White;
@@ -75,18 +71,7 @@ namespace gfx {
             std::deque<Image> ReadQueue;        // ReadPixelsAsync の結果 (同期で読み出す)
             int RefreshRate = 0;
         } S;
-        std::vector<PrimVertex> PrimVerts;
-        std::vector<int> PrimIndices;
 
-        uint32_t AlphaByte() { return (uint32_t)(S.Mode == Blend::None ? 255 : S.Param); }
-        int PsoFor(Blend b) {
-            switch (b) {
-            case Blend::Add: return PsoAdd;
-            case Blend::Sub: return PsoSub;
-            case Blend::Mul: return PsoMul;
-            default: return PsoAlpha;
-            }
-        }
         TextureObject* TargetObject() { return S.Target && S.Target->Tex ? S.Target->Tex.get() : S.Canvas.Tex.get(); }
         bool Current() { return S.Alive && S.Surface != EGL_NO_SURFACE; }
 
@@ -238,7 +223,7 @@ void main() {
             S.Batch.resize(old + n);
             return S.Batch.data() + old;
         }
-        void EmitQuad(TextureObject* tex, int pso, const float* xy, float u0, float v0, float u1, float v1, uint32_t color, uint32_t add) {
+        void EmitQuadImpl(TextureObject* tex, int pso, const float* xy, float u0, float v0, float u1, float v1, uint32_t color, uint32_t add) {
             // 透明な通常・加算・減算の描画は結果を変えない。乗算と上書きは RGB に影響するので省かない。
             if ((color >> 24) == 0 && (pso == PsoAlpha || pso == PsoAdd || pso == PsoSub)) { return; }
             if (const auto* target = TargetObject()) {
@@ -259,48 +244,6 @@ void main() {
         }
 
         // ---- 図形 (D3D12 版と同じ形: 外側 1px を透明へ薄くしてアンチエイリアスに近づける) ----
-        uint32_t PrimColor(Color c) {
-            return (uint32_t)((R(c) * S.BrightR + 127) / 255)
-                | ((uint32_t)((G(c) * S.BrightG + 127) / 255) << 8)
-                | ((uint32_t)((B(c) * S.BrightB + 127) / 255) << 16) | (AlphaByte() << 24);
-        }
-        int AddVertex(float x, float y, uint32_t c) { PrimVerts.push_back({ x, y, c }); return (int)PrimVerts.size() - 1; }
-        void AddTri(int a, int b, int c) { PrimIndices.push_back(a); PrimIndices.push_back(b); PrimIndices.push_back(c); }
-        void FlushPrim() {
-            if (!PrimIndices.empty() && S.White) {
-                TextureObject* white = S.White.Tex.get();
-                if (Vertex* v = Reserve(PrimIndices.size(), white, PsoFor(S.Mode))) {
-                    for (size_t i = 0; i < PrimIndices.size(); ++i) {
-                        const PrimVertex& p = PrimVerts[(size_t)PrimIndices[i]];
-                        v[i] = { p.X, p.Y, 0.5f, 0.5f, p.C, 0 };
-                    }
-                }
-            }
-            PrimVerts.clear();
-            PrimIndices.clear();
-        }
-        void Strip(float x1, float y1, float x2, float y2, float thickness, uint32_t c) {
-            const float dx = x2 - x1, dy = y2 - y1, len = std::sqrt(dx * dx + dy * dy);
-            if (len <= 0.0001f) { return; }
-            const float nx = -dy / len, ny = dx / len, h = std::max(thickness, 1.0f) * 0.5f, f = h + 1.0f;
-            const uint32_t edge = c & 0x00FFFFFFu;
-            const int o0 = AddVertex(x1 + nx * f, y1 + ny * f, edge), i0 = AddVertex(x1 + nx * h, y1 + ny * h, c);
-            const int i1 = AddVertex(x1 - nx * h, y1 - ny * h, c), o1 = AddVertex(x1 - nx * f, y1 - ny * f, edge);
-            const int o2 = AddVertex(x2 + nx * f, y2 + ny * f, edge), i2 = AddVertex(x2 + nx * h, y2 + ny * h, c);
-            const int i3 = AddVertex(x2 - nx * h, y2 - ny * h, c), o3 = AddVertex(x2 - nx * f, y2 - ny * f, edge);
-            AddTri(o0, i0, o2); AddTri(i0, i2, o2);
-            AddTri(i0, i1, i2); AddTri(i1, i3, i2);
-            AddTri(i1, o1, i3); AddTri(o1, o3, i3);
-        }
-        void DrawTextureVerts(const Texture& t, const float* xy) {
-            if (!t) { return; }
-            TextureObject* o = t.Tex.get();
-            if (o->W <= 0 || o->H <= 0) { return; }
-            const float u0 = t.Src.x / o->W, v0 = t.Src.y / o->H, u1 = (t.Src.x + t.Src.w) / o->W, v1 = (t.Src.y + t.Src.h) / o->H;
-            const uint32_t color = (uint32_t)S.BrightR | ((uint32_t)S.BrightG << 8) | ((uint32_t)S.BrightB << 16) | (AlphaByte() << 24);
-            const uint32_t add = (uint32_t)S.AddR | ((uint32_t)S.AddG << 8) | ((uint32_t)S.AddB << 16);
-            EmitQuad(o, PsoFor(S.Mode), xy, u0, v0, u1, v1, color, add);
-        }
 
         // ---- テクスチャ ----
         // ARGB8888 (メモリでは B, G, R, A の順) を GL に送る。BGRA を受け付けない GPU では RGBA に並べ替える
@@ -450,6 +393,25 @@ void main() {
         }
     }
 
+    // ---- 共通の描画 (Platform/GfxShared.cpp) が呼ぶもの ----
+    void shared::EmitQuad(TextureObject* tex, int pso, const float* xy, float u0, float v0, float u1, float v1, uint32_t color, uint32_t add) {
+        EmitQuadImpl(tex, pso, xy, u0, v0, u1, v1, color, add);
+    }
+    void shared::EmitTriangles(const PrimVertex* verts, const int* indices, size_t count, int pso) {
+        if (count == 0 || !S.White) { return; }
+        Vertex* v = Reserve(count, S.White.Tex.get(), pso);
+        if (!v) { return; }
+        for (size_t i = 0; i < count; ++i) {
+            const PrimVertex& p = verts[(size_t)indices[i]];
+            v[i] = { p.X, p.Y, 0.5f, 0.5f, p.C, 0 };
+        }
+    }
+    bool shared::TextureSize(const TextureObject* tex, int& width, int& height) {
+        if (!tex) { return false; }
+        width = tex->W; height = tex->H;
+        return true;
+    }
+
     TextureObject::~TextureObject() {
         // コンテキストが生きている間だけ GL の後始末をする (終了後は OS が回収する)
         if (S.Display == EGL_NO_DISPLAY || S.Context == EGL_NO_CONTEXT) { return; }
@@ -578,9 +540,6 @@ void main() {
         BindTarget();
     }
 
-    void SetBlend(Blend mode, int param) { S.Mode = mode; S.Param = std::clamp(param, 0, 255); }
-    Blend CurrentBlend() { return S.Mode; }
-    int CurrentBlendParam() { return S.Param; }
     void SetClip(int left, int top, int right, int bottom) {
         right = std::max(right, left); bottom = std::max(bottom, top);
         if (S.ClipOn && S.ClipL == left && S.ClipT == top && S.ClipR == right && S.ClipB == bottom) { return; }
@@ -599,80 +558,10 @@ void main() {
         left = S.ClipL; top = S.ClipT; right = S.ClipR; bottom = S.ClipB;
         return S.ClipOn;
     }
-    void SetBright(int r, int g, int b) { S.BrightR = std::clamp(r, 0, 255); S.BrightG = std::clamp(g, 0, 255); S.BrightB = std::clamp(b, 0, 255); }
-    void GetBright(int& r, int& g, int& b) { r = S.BrightR; g = S.BrightG; b = S.BrightB; }
-    void SetAddColor(int r, int g, int b) { S.AddR = std::clamp(r, 0, 255); S.AddG = std::clamp(g, 0, 255); S.AddB = std::clamp(b, 0, 255); }
 
-    void Line(float x1, float y1, float x2, float y2, Color color, float thickness) {
-        Strip(x1, y1, x2, y2, thickness, PrimColor(color));
-        FlushPrim();
-    }
-    void Box(float l, float t, float r, float b, Color color, bool fill, float thickness) {
-        if (r < l) { std::swap(l, r); }
-        if (b < t) { std::swap(t, b); }
-        const uint32_t c = PrimColor(color);
-        if (fill) {
-            const int a = AddVertex(l, t, c), b1 = AddVertex(r, t, c), c1 = AddVertex(r, b, c), d = AddVertex(l, b, c);
-            AddTri(a, b1, c1); AddTri(a, c1, d);
-        }
-        else {
-            const float h = thickness * 0.5f;
-            Strip(l - h, t, r + h, t, thickness, c); Strip(r, t, r, b, thickness, c);
-            Strip(r + h, b, l - h, b, thickness, c); Strip(l, b, l, t, thickness, c);
-        }
-        FlushPrim();
-    }
-    void Oval(float cx, float cy, float rx, float ry, int segments, Color color, bool fill, float thickness) {
-        segments = std::clamp(segments, 8, 256);
-        const uint32_t c = PrimColor(color);
-        const uint32_t edge = c & 0x00FFFFFFu;
-        constexpr float pi2 = 6.28318530718f;
-        if (fill) {
-            const int center = AddVertex(cx, cy, c);
-            int prevIn = -1, prevOut = -1, firstIn = -1, firstOut = -1;
-            for (int i = 0; i <= segments; ++i) {
-                const float a = pi2 * i / segments, ca = std::cos(a), sa = std::sin(a);
-                const int in = i == segments ? firstIn : AddVertex(cx + ca * rx, cy + sa * ry, c);
-                const int out = i == segments ? firstOut : AddVertex(cx + ca * (rx + 1), cy + sa * (ry + 1), edge);
-                if (i == 0) { firstIn = in; firstOut = out; }
-                else { AddTri(center, prevIn, in); AddTri(prevIn, prevOut, out); AddTri(prevIn, out, in); }
-                prevIn = in; prevOut = out;
-            }
-        }
-        else {
-            for (int i = 0; i < segments; ++i) {
-                const float a0 = pi2 * i / segments, a1 = pi2 * (i + 1) / segments;
-                Strip(cx + std::cos(a0) * rx, cy + std::sin(a0) * ry, cx + std::cos(a1) * rx, cy + std::sin(a1) * ry, thickness, c);
-            }
-        }
-        FlushPrim();
-    }
-    void Circle(float cx, float cy, float r, int segments, Color color, bool fill, float thickness) { Oval(cx, cy, r, r, segments, color, fill, thickness); }
-    void Triangle(float x1, float y1, float x2, float y2, float x3, float y3, Color color, bool fill) {
-        const uint32_t c = PrimColor(color);
-        if (fill) { AddTri(AddVertex(x1, y1, c), AddVertex(x2, y2, c), AddVertex(x3, y3, c)); }
-        else { Strip(x1, y1, x2, y2, 1, c); Strip(x2, y2, x3, y3, 1, c); Strip(x3, y3, x1, y1, 1, c); }
-        FlushPrim();
-    }
-    void Pixel(float x, float y, Color color) { Box(x, y, x + 1, y + 1, color, true); }
 
     Texture LoadTexture(const std::string& path) { return FromImage(DecodeFile(path)); }
     Texture LoadTextureFromMemory(const void* data, size_t size) { return FromImage(DecodeMemory(data, size)); }
-    std::vector<Texture> Divide(const Texture& source, int nx, int ny, float cw, float ch) {
-        std::vector<Texture> out;
-        if (!source || nx <= 0 || ny <= 0) { return out; }
-        out.reserve((size_t)nx * ny);
-        for (int y = 0; y < ny; ++y) {
-            for (int x = 0; x < nx; ++x) { out.push_back(SubTexture(source, source.Src.x + cw * x, source.Src.y + ch * y, cw, ch)); }
-        }
-        return out;
-    }
-    std::vector<Texture> LoadDivTexture(const std::string& path, int nx, int ny, float cw, float ch) { return Divide(LoadTexture(path), nx, ny, cw, ch); }
-    Texture SubTexture(const Texture& source, float x, float y, float w, float h) {
-        Texture t = source;
-        t.Src = { x, y, w, h };
-        return t;
-    }
     bool ImageSize(const std::string& path, int& width, int& height) {
         int n = 0;
         width = height = 0;
@@ -698,30 +587,6 @@ void main() {
         else { UploadPixels(o, pixels, pitch, false); }
     }
 
-    void DrawTexture(const Texture& t, float l, float tp, float r, float b) {
-        const float xy[8] = { l, tp, r, tp, r, b, l, b };
-        DrawTextureVerts(t, xy);
-    }
-    void DrawTextureRect(const Texture& t, float x, float y, float sx, float sy, float sw, float sh) {
-        if (!t) { return; }
-        DrawTexture(SubTexture(t, t.Src.x + sx, t.Src.y + sy, sw, sh), x, y, x + sw, y + sh);
-    }
-    void DrawTexturePart(const Texture& t, float l, float tp, float r, float b, float sx, float sy, float sw, float sh) {
-        if (!t) { return; }
-        DrawTexture(SubTexture(t, t.Src.x + sx, t.Src.y + sy, sw, sh), l, tp, r, b);
-    }
-    void DrawTextureQuad(const Texture& t, float x1, float y1, float x2, float y2, float x3, float y3, float x4, float y4) {
-        const float xy[8] = { x1, y1, x2, y2, x3, y3, x4, y4 };
-        DrawTextureVerts(t, xy);
-    }
-    void DrawTextureRotated(const Texture& t, float cx, float cy, float scale, float angle, bool flipx) {
-        if (!t) { return; }
-        const float hw = t.Src.w * scale * 0.5f * (flipx ? -1.0f : 1.0f), hh = t.Src.h * scale * 0.5f;
-        const float c = std::cos(angle), s = std::sin(angle);
-        auto px = [&](float x, float y) { return cx + x * c - y * s; };
-        auto py = [&](float x, float y) { return cy + x * s + y * c; };
-        DrawTextureQuad(t, px(-hw, -hh), py(-hw, -hh), px(hw, -hh), py(hw, -hh), px(hw, hh), py(hw, hh), px(-hw, hh), py(-hw, hh));
-    }
 
     void SetTarget(const Texture* texture) {
         if (texture && (!*texture || !texture->Tex->Fbo)) { return; }
@@ -805,6 +670,6 @@ namespace andr {
         const float xy[8] = { l, tp, r, tp, r, b, l, b };
         const float u0 = t.Src.x / o->W, v0 = t.Src.y / o->H, u1 = (t.Src.x + t.Src.w) / o->W, v1 = (t.Src.y + t.Src.h) / o->H;
         const uint32_t tint = (uint32_t)R(color) | ((uint32_t)G(color) << 8) | ((uint32_t)B(color) << 16) | ((uint32_t)std::clamp(alpha, 0, 255) << 24);
-        EmitQuad(o, PsoAlpha, xy, u0, v0, u1, v1, tint, 0);
+        EmitQuadImpl(o, PsoAlpha, xy, u0, v0, u1, v1, tint, 0);
     }
 }

@@ -1,4 +1,4 @@
-// 文字の描画 (Android: stb_truetype)。Windows の DirectWrite 版 (Platform/Win/Text.cpp) と同じ寸法の決め方:
+﻿// 文字の描画 (Android: stb_truetype)。Windows の DirectWrite 版 (Platform/Win/Text.cpp) と同じ寸法の決め方:
 // フォントの大きさは em の大きさ、上端・下端はフォントの値、文字列は 2 倍の解像度で描いたテクスチャを使い回す。
 // 縁取りは文字の形を広げた別のテクスチャにして、縁 → 文字の順に重ねる。
 #include "../Text.hpp"
