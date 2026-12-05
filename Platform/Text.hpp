@@ -1,5 +1,5 @@
 ﻿#pragma once
-// 文字の描画 (Windows: DirectWrite / Android: SDL3_ttf)。フォントは番号 (ハンドル) で扱う。
+// 文字の描画 (Windows: DirectWrite / Android: stb_truetype)。フォントは番号 (ハンドル) で扱う。
 // 文字列を2倍解像度で描いたテクスチャを再利用し、線形補間で拡縮する。キャッシュは件数と容量で制限する。
 #include "Gfx.hpp"
 #include <string>

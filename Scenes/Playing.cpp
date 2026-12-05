@@ -411,7 +411,7 @@ void Game::ResumePlayingPause() {
     for (auto* timer : PlayingPause.Timers) { timer->Start(); }
     if (PlayingPause.SongWasPlaying) {
         Chart.SongData.SetCurrent(PlayingPause.SongPosition);
-        Chart.SongData.Play(FALSE);
+        Chart.SongData.Play(false);
     }
     if (SkinVoice.FullComboAt) { *SkinVoice.FullComboAt += duration; }
     if (SkinVoice.FullComboEndedAt) { *SkinVoice.FullComboEndedAt += duration; }
@@ -1525,7 +1525,7 @@ void Game::PlayingProc() {
             if (Training.BarlineIndex < Chart.AllBarlineCount) {
                 // 開始タイミングを検出したフレームまでの遅れ (最大 1 フレーム程度) だけ先から再生し、譜面と音を揃える
                 Chart.SongData.SetCurrent(NowTime - Chart.SongBlankTime);
-                Chart.SongData.Play(FALSE);
+                Chart.SongData.Play(false);
 #ifndef __ANDROID__
                 RecorderNoteSong(NowTime - Chart.SongBlankTime);
 #endif
@@ -1698,7 +1698,7 @@ void Game::PlayingProc() {
                             && Training.BarlineIndex > 0
                             && Training.BarlineIndex < Chart.AllBarlineCount) {
                             Chart.SongData.SetCurrent(NowTime - Chart.SongBlankTime);
-                            Chart.SongData.Play(FALSE);
+                            Chart.SongData.Play(false);
                         }
                         };
 

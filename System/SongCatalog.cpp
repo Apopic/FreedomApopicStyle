@@ -57,7 +57,7 @@ void Game::UpdateDemoSong(const ChartData& selected) {
         const double duration = snd::TotalMs(DemoSong.Handle), preview = selected.DemoStart * 1000;
         DemoSong.SetCurrent(std::isfinite(preview) && preview >= 0 && preview < duration ? preview : 0);
         DemoSong.SetVolume(selected.SongVolume * Config.SongVolume / 100);
-        DemoSong.Play(FALSE);
+        DemoSong.Play(false);
     }
 }
 

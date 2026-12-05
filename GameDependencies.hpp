@@ -85,6 +85,26 @@
 #include "Library/PlayRecorder.hpp"
 #include "Library/ToolInstaller.hpp"
 #else
+#include <jni.h>
+#include <android/native_activity.h>
+// DxLib の頃の名前 (Android)。Platform の関数につなぐ
+inline const ANativeActivity* GetNativeActivity() { return sys::NativeActivity(); }
+struct TOUCHINPUTPOINT { int Device = 0; int ID = 0; int PositionX = 0; int PositionY = 0; };
+constexpr int TOUCHINPUTPOINT_MAX = 16;
+inline int GetTouchInputNum() { return sys::TouchCount(); }
+// 前に呼んでから新しく触れた指 (DxLib の GetTouchInputDownLog)
+inline int GetTouchInputDownLog(TOUCHINPUTPOINT* list, int max) {
+    sys::TouchDown downs[TOUCHINPUTPOINT_MAX];
+    const int n = sys::TakeTouchDowns(downs, std::min(max, TOUCHINPUTPOINT_MAX));
+    for (int i = 0; i < n; ++i) { list[i] = { 0, (int)downs[i].Id, downs[i].X, downs[i].Y }; }
+    return n;
+}
+inline int GetTouchInput(int index, int* x, int* y, int* id, int* device) {
+    sys::Touch t;
+    if (!sys::GetTouch(index, t)) { return -1; }
+    if (x) { *x = t.X; } if (y) { *y = t.Y; } if (id) { *id = (int)t.Id; } if (device) { *device = 0; }
+    return 0;
+}
 #include "Library/AndroidBridge.hpp"
 #endif
 

@@ -911,7 +911,7 @@ void Game::UIText(const FontData& font, float x, float y, const std::string& str
 
 void Game::UIBox(const UIRect& r, unsigned int color, int alpha, bool fill) {
     gfx::SetBlend(gfx::Blend::Alpha, alpha);
-    gfx::Box(r.L, r.T, r.R, r.B, color, fill ? TRUE : FALSE, 2.0f);
+    gfx::Box(r.L, r.T, r.R, r.B, color, fill, 2.0f);
     gfx::SetBlend(gfx::Blend::None);
 }
 

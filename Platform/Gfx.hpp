@@ -1,6 +1,6 @@
 ﻿#pragma once
 // 描画の土台。ウィンドウ・テクスチャ・図形・合成モード・描画範囲をまとめる。
-// 実装は Windows が Direct3D 12 (Platform/Win)、Android が SDL3 (Platform/SDL)。関数名はどちらも同じ。
+// 実装は Windows が Direct3D 12 (Platform/Win)、Android が EGL + OpenGL ES 3 (Platform/Android)。関数名はどちらも同じ。
 // 毎フレーム何度も呼ばれるので、状態は 1 か所に持ち、呼び出しごとの確保や GPU の状態変更は必要な時だけ行う。
 #include <cstdint>
 #include <memory>

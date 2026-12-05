@@ -1,5 +1,5 @@
 ﻿#pragma once
-// イベント処理・時刻・乱数・マウス・タッチ・文字入力 (Windows: Win32 / Android: SDL3)。
+// イベント処理・時刻・乱数・マウス・タッチ・文字入力 (Windows: Win32 / Android: NativeActivity)。
 // マウスの座標は論理解像度 (スキンの解像度) の座標で返す。
 #include "Text.hpp"
 #include <cstdint>
@@ -61,3 +61,16 @@ namespace sys {
     using MessageHandler = std::function<intptr_t(void* hwnd, unsigned msg, uintptr_t wparam, intptr_t lparam, bool& handled)>;
     void SetMessageHandler(MessageHandler handler);
 }
+
+#ifdef __ANDROID__
+struct ANativeActivity;
+namespace sys {
+    // NativeActivity (Java の MainActivity を呼ぶ時に使う)
+    ANativeActivity* NativeActivity();
+    // 入力の時刻の基準 (ナノ秒、CLOCK_MONOTONIC。タッチ・キーのイベントの時刻と同じ時計)
+    int64_t MonotonicNs();
+    // 前に呼んでから新しく触れた指 (論理座標)。TimeNs は触れた時刻 (MonotonicNs と同じ時計)
+    struct TouchDown { int X = 0, Y = 0; int64_t Id = 0; int64_t TimeNs = 0; };
+    int TakeTouchDowns(TouchDown* out, int max);
+}
+#endif

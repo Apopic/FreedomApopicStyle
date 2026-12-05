@@ -1,5 +1,5 @@
 ﻿#pragma once
-// 音声 (自前のミキサー。Windows は WASAPI、Android は SDL3 の AudioStream に流す)。音は番号 (ハンドル) で扱う。
+// 音声 (自前のミキサー。Windows は WASAPI、Android は AAudio に流す)。音は番号 (ハンドル) で扱う。
 // 音源・効果音は読み込んだ時に float の波形へ展開し、再生中は確保をしない (コールバックの中は足し算と補間だけ)。
 #include <cstddef>
 #include <cstdint>

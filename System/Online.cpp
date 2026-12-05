@@ -150,7 +150,7 @@ void Game::OnlineUpdatePreview() {
     if (duration <= 0.0) { return; }
     Chart.SongData.SetVolume(numeric::Cast<float>(Chart.OriginalData.SongVolume * (Config.SongVolume / 100.0)));
     Chart.SongData.SetCurrent(std::isfinite(start) && start >= 0.0 && start < duration ? start : 0.0);
-    Chart.SongData.Play(FALSE);
+    Chart.SongData.Play(false);
 }
 
 void Game::OnlineStopPreview() {

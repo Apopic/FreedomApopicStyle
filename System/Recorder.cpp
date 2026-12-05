@@ -307,8 +307,9 @@ void Game::PlayHitSe(int kind,bool emphasized) {
         const int layer=snd::Duplicate(sound.Handle);
         if(layer!=-1) {
             snd::SetVolume(layer, numeric::Cast<int>(std::clamp(Chart.OriginalData.SeVolume*Config.SEVolume*.0255,0.0,255.0)));
-            if(snd::SetDeleteOnFinish(layer, true)<0 || snd::Play(layer, true, 0 == 1)<0) snd::Delete(layer);
-            else gain=2.0f;
+            snd::SetDeleteOnFinish(layer, true);
+            snd::Play(layer, true, false);
+            gain=2.0f;
         }
     }
 #ifndef __ANDROID__

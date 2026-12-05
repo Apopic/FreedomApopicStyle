@@ -3268,7 +3268,7 @@ void Game::EditorUpdatePreview() {
         const double pos = EditorSongPosition(now);
         if (pos >= 0) {
             snd::SetVolume(song, (int)(255 * Config.SongVolume / 100));
-            snd::SetPositionMs(song, (double)((LONGLONG)pos));
+            snd::SetPositionMs(song, (double)((long long)pos));
             snd::Play(song, false, 0 == 1);
             Editor.SongStarted = true;
         }

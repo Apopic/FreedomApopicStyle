@@ -27,7 +27,7 @@ auto Game::DetectDevice() -> DeviceInfo {
     DeviceInfo dev;
     dev.Threads = std::max(1u, std::thread::hardware_concurrency());
 #ifdef __ANDROID__
-    if (int rate = GetRefreshRate(); rate > 0) { dev.RefreshRate = rate; }
+    if (int rate = gfx::RefreshRate(); rate > 0) { dev.RefreshRate = rate; }
 #endif
 #ifndef __ANDROID__
     HMONITOR monitor = MonitorFromWindow(((HWND)sys::NativeWindow()), MONITOR_DEFAULTTOPRIMARY);

@@ -119,7 +119,7 @@ bool Game::AskTemporaryJiroMode() {
         const bool yes=sys::KeyDown(sys::Key::Return)!=0,no=sys::KeyDown(sys::Key::Escape)!=0;
         const bool active=click||yes||no;
         if(active&&!previous){if(yes)return true;if(no)return false;if(click&&y>=150&&y<=220){if(x>=40&&x<=340)return true;if(x>=380&&x<=680)return false;}}
-        previous=active;WaitTimer(16);
+        previous=active;sys::Delay(16);
     }
     EndFlag=true;return false;
 #endif
@@ -992,7 +992,7 @@ RollType = '\0'
         Chart.NowTime.Start();
         if (Editor.Testing && Training.Offset > Chart.SongBlankTime) {
             Chart.SongData.SetCurrent(Training.Offset - Chart.SongBlankTime);
-            Chart.SongData.Play(FALSE);
+            Chart.SongData.Play(false);
         }
     }
 #ifndef __ANDROID__

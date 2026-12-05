@@ -18,15 +18,24 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_  HINSTANCE hPrevInstance, 
 	return 0;
 }
 #else
-int android_main(void) {
+#include <android_native_app_glue.h>
+#include "Platform/Android/AndroidInternal.hpp"
+// NativeActivity の入口 (native_app_glue がゲーム用のスレッドで呼ぶ)
+void android_main(android_app* app) {
+	andr::Attach(app);
 	try {
 		std::unique_ptr<Game> game = std::make_unique<Game>();
 		game->Main();
 	}
 	catch (const std::exception& e) {
 		ShowErrorDialog(std::string("エラーのため終了します。\n原因: ") + DescribeException(e));
-		return 1;
 	}
-	return 0;
+	// ゲームが終わったらアクティビティも閉じ、破棄の知らせが来るまでイベントを処理する
+	ANativeActivity_finish(app->activity);
+	while (!app->destroyRequested) {
+		int events = 0;
+		android_poll_source* source = nullptr;
+		if (ALooper_pollOnce(100, nullptr, &events, (void**)&source) >= 0 && source) { source->process(app, source); }
+	}
 }
 #endif
