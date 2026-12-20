@@ -401,10 +401,11 @@ void Game::BuildConfigItems() {
 
     // ---- キー ----
     ConfigCategory keys{ "キー" };
-    for (int lane = 0; lane < 4; ++lane) {
+    for (int lane = 0; lane < _ConfigData::KeyLaneCount; ++lane) {
         ConfigItem it;
         it.Name = ConfigLaneKey(lane);
-        it.Help = "枠を選んでキーを押す / 「+」で追加 / Delete・右クリックで外す";
+        it.Help = lane < 4 ? "枠を選んでキーかゲームパッドのボタンを押す / 「+」で追加 / Delete・右クリックで外す"
+            : "メニューで Esc (戻る・ポーズ) の代わりに使うキー・ボタン。割り当てていない十字キーは ↑↓←→ として働く";
         it.Type = ConfigItemType::Key;
         it.Index = lane;
         it.Keys = Config.KeyLanes(lane);
@@ -494,13 +495,13 @@ void Game::BuildConfigItems() {
 }
 
 const char* Game::ConfigLaneKey(int lane) {
-    static const char* names[] = { "KaInputLeft", "DonInputLeft", "DonInputRight", "KaInputRight" };
-    return lane >= 0 && lane < 4 ? names[lane] : "";
+    static const char* names[] = { "KaInputLeft", "DonInputLeft", "DonInputRight", "KaInputRight", "BackInput" };
+    return lane >= 0 && lane < _ConfigData::KeyLaneCount ? names[lane] : "";
 }
 
 const char* Game::ConfigLaneName(int lane) {
-    static const char* names[] = { "カッ (左)", "ドン (左)", "ドン (右)", "カッ (右)" };
-    return lane >= 0 && lane < 4 ? names[lane] : "";
+    static const char* names[] = { "カッ (左)", "ドン (左)", "ドン (右)", "カッ (右)", "戻る" };
+    return lane >= 0 && lane < _ConfigData::KeyLaneCount ? names[lane] : "";
 }
 
 void Game::BuildFolderItems(std::vector<ConfigItem>& items) {
@@ -995,7 +996,7 @@ void Game::ConfigAssignKey(ConfigItem& item, int key) {
     if (slot < (int)keys.size() && keys[slot] == key) { return; }
 
     std::string movedfrom;
-    for (int lane = 0; lane < 4; ++lane) {
+    for (int lane = 0; lane < _ConfigData::KeyLaneCount; ++lane) {
         auto* other = Config.KeyLanes(lane);
         if (other != item.Keys && std::erase(*other, key) > 0) {
             movedfrom = ConfigLaneName(lane);
@@ -1501,7 +1502,7 @@ void Game::ConfigMenuDraw() {
 
     if (ConfigUI.Capturing) {
         UIBox({ 0, 0, resx, resy }, black, 140);
-        UIText(sfont, resx * 0.5f, resy * 0.5f, FitText("割り当てるキーを押してください (Esc: キャンセル)", sfont.Handle, resx - 48, false), white, 1);
+        UIText(sfont, resx * 0.5f, resy * 0.5f, FitText("割り当てるキーかゲームパッドのボタンを押してください (Esc: キャンセル)", sfont.Handle, resx - 48, false), white, 1);
     }
 #ifndef __ANDROID__
     if (ConfigUI.Picker) {

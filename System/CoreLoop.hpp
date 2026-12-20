@@ -119,6 +119,8 @@
     // ウィンドウのキー入力での判定に戻して登録し直す (届き始めたら Raw Input に戻る)
 #ifndef __ANDROID__
     void CheckRawInputAlive();
+    void SyncPadKeys();
+    bool PadAliasHeld[5]{};         // ゲームパッドで押している ↑↓←→・Esc
 #endif
 
 #ifdef __ANDROID__

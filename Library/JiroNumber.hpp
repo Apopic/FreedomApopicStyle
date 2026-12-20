@@ -11,7 +11,8 @@
 // 収まらない時は連分数で近い分数を選ぶ (呼ぶ側は、書いた値に合わせて BPM を決め直して時間を保つ)
 inline std::pair<int64_t, int64_t> JiroFraction(int64_t n, int64_t d) {
     if (d < 0) { n = -n; d = -d; }
-    tja::Reduce(n, d);
+    if (d == 0) { return { 0, 1 }; }
+    if (const int64_t g = std::gcd(n < 0 ? -n : n, d); g > 1) { n /= g; d /= g; }     // tja::Reduce は負の値を 0 にするので使わない
     auto fits = [](int64_t a, int64_t b) { return (std::to_string(a) + "/" + std::to_string(b)).size() <= 9; };
     if (fits(n, d)) { return { n, d }; }
     const int64_t sign = n < 0 ? -1 : 1;

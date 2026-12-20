@@ -4,4 +4,5 @@
   </Configurations>
   <Project Path="FreedomApopicStyle.vcxproj" Id="09c5fe00-d314-4edf-b66f-4040fd4c6af7" />
   <Project Path="MultiServer/MultiServer.vcxproj" Id="5b6d2f4e-8c1a-4e7b-9f3d-2a6c8e1b4d70" />
+  <Project Path="UnitTests/UnitTests.vcxproj" Id="7c3e9a15-4b2d-4f86-a1c7-93d5e0b6f284" />
 </Solution>

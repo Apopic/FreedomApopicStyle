@@ -110,6 +110,7 @@ public:
         JSONDATA(FullScreen);
         JSONDATA(MultiBoot);
         JSONDATA(KaInputLeft);
+        JSONDATA(BackInput);
         JSONDATA(DonInputLeft);
         JSONDATA(DonInputRight);
         JSONDATA(KaInputRight);
@@ -204,6 +205,7 @@ public:
                 JSONDATA(WaitVSync),
                 JSONDATA(MultiBoot),
                 JSONDATA(KaInputLeft),
+                JSONDATA(BackInput),
                 JSONDATA(DonInputLeft),
                 JSONDATA(DonInputRight),
                 JSONDATA(KaInputRight),
@@ -224,12 +226,12 @@ public:
     static constexpr size_t MaxKeysPerLane = 16;
 
     std::vector<int>* KeyLanes(int lane) {
-        std::vector<int>* lanes[] = { &KaInputLeft, &DonInputLeft, &DonInputRight, &KaInputRight };
-        return lane >= 0 && lane < 4 ? lanes[lane] : nullptr;
+        std::vector<int>* lanes[] = { &KaInputLeft, &DonInputLeft, &DonInputRight, &KaInputRight, &BackInput };
+        return lane >= 0 && lane < KeyLaneCount ? lanes[lane] : nullptr;
     }
     std::vector<std::string>* KeyNameLanes(int lane) {
-        std::vector<std::string>* lanes[] = { &KeyNameKaLeft, &KeyNameDonLeft, &KeyNameDonRight, &KeyNameKaRight };
-        return lane >= 0 && lane < 4 ? lanes[lane] : nullptr;
+        std::vector<std::string>* lanes[] = { &KeyNameKaLeft, &KeyNameDonLeft, &KeyNameDonRight, &KeyNameKaRight, &KeyNameBack };
+        return lane >= 0 && lane < KeyLaneCount ? lanes[lane] : nullptr;
     }
 
     // キーの割り当ては可変長。未割り当て (0) や範囲外・重複を取り除き、1 レーンの上限に収める
@@ -246,9 +248,10 @@ public:
     }
 
     void UpdateKeyNames() {
-        for (int lane = 0; lane < 4; ++lane) {
+        for (int lane = 0; lane < KeyLaneCount; ++lane) {
             NormalizeKeys(*KeyLanes(lane));
         }
+        KeyNameBack = GetKeyName(BackInput);
         KeyNameKaLeft = GetKeyName(KaInputLeft);
         KeyNameDonLeft = GetKeyName(DonInputLeft);
         KeyNameDonRight = GetKeyName(DonInputRight);
@@ -258,6 +261,7 @@ public:
     std::vector<std::string> GetKeyName(const std::vector<int>& keys) {
         std::vector<std::string> strvec;
         for (auto&& key : keys) {
+            if (gamepad::IsCode(key)) { strvec.push_back(gamepad::Name(key)); continue; }
             UINT ScanCode = MapVirtualKey(key, MAPVK_VK_TO_VSC);
             char KeyName[128];
             if (GetKeyNameText(ScanCode << 16, KeyName, sizeof(KeyName)) != 0) {
@@ -353,11 +357,15 @@ public:
     std::string SkinName = "Default";
     std::vector<std::string> SongDirectories{ "Songs" };
 
+    static constexpr int KeyLaneCount = 5;      // 演奏の 4 レーン + 戻る
 #ifndef __ANDROID__
     std::vector<int> KaInputLeft{ 'D','S' };
     std::vector<int> DonInputLeft{ 'F','G' };
     std::vector<int> DonInputRight{ 'J','H' };
     std::vector<int> KaInputRight{ 'K','L' };
+    // メニューで Esc (戻る) の代わりにも使うキー・ボタン (ゲームパッドだけで操作する時のため)
+    std::vector<int> BackInput{};
+    std::vector<std::string> KeyNameBack{};
 
     std::vector<std::string> KeyNameKaLeft{ "D","S" };
     std::vector<std::string> KeyNameDonLeft{ "F","G" };

@@ -285,6 +285,29 @@ void Game::Draw() {
 }
 
 #ifndef __ANDROID__
+// ゲームパッドのボタンを、メニューが見ているキーの状態に写す
+void Game::SyncPadKeys() {
+    const uint32_t mask = GetForegroundWindow() == (HWND)sys::NativeWindow() ? RawKeyboard::GetInstance().PadMask() : 0u;
+    for (int i = 0; i < gamepad::CodeCount; ++i) { __gotkeyboardinput[gamepad::FirstCode + i] = (mask >> i) & 1 ? 1 : 0; }
+    // 演奏に割り当てていない十字キーは矢印キー、「戻る」に割り当てたキー・ボタンは Esc としても働く
+    auto assigned = [&](int code) {
+        for (int lane = 0; lane < _ConfigData::KeyLaneCount; ++lane) { if (std::ranges::find(*Config.KeyLanes(lane), code) != Config.KeyLanes(lane)->end()) { return true; } }
+        return false;
+    };
+    const bool back = std::ranges::any_of(Config.BackInput, [](int key) { return key > 0 && key < 256 && key != VK_ESCAPE && __gotkeyboardinput[key] != 0; });
+    const std::pair<int, bool> alias[] = {
+        { VK_UP, (mask & gamepad::Bit(gamepad::HatUp)) && !assigned(gamepad::HatUp) },
+        { VK_DOWN, (mask & gamepad::Bit(gamepad::HatDown)) && !assigned(gamepad::HatDown) },
+        { VK_LEFT, (mask & gamepad::Bit(gamepad::HatLeft)) && !assigned(gamepad::HatLeft) },
+        { VK_RIGHT, (mask & gamepad::Bit(gamepad::HatRight)) && !assigned(gamepad::HatRight) },
+        { VK_ESCAPE, back },
+    };
+    for (size_t i = 0; i < std::size(alias); ++i) {
+        // 変わった時だけ書く (キーボードで押している状態を毎フレーム消さないように)
+        if (alias[i].second != PadAliasHeld[i]) { PadAliasHeld[i] = alias[i].second; __gotkeyboardinput[alias[i].first] = alias[i].second ? 1 : 0; }
+    }
+}
+
 void Game::CheckRawInputAlive() {
     auto& raw = RawKeyboard::GetInstance();
     const int64_t now = RawKeyboard::Now();
@@ -353,6 +376,7 @@ void Game::Proc() {
         RawEventsSeen = true;
         std::erase_if(KeyEvents, [&](const RawKeyboard::Event& e) { return e.Time <= LegacyHitTick; });
     }
+    SyncPadKeys();
     CheckRawInputAlive();
 #endif
     OnlineUpdate();

@@ -360,6 +360,19 @@ void Game::ResultProc() {
     if (!IsMulti) { Input::GetInstance().HitKeyProcess(VK_F9, KeyState::Down, [&] { ReplayPanelOpen(FavoriteKey(Chart.OriginalData.ChartPath)); }); }
     // Enter・Esc で戻る (戻る時はドンを鳴らす)
     Input::GetInstance().HitKeyProcess(VK_RETURN, KeyState::Down, BackInputProc);
+    {
+        // ゲームパッドはドンのボタンでも戻る。演奏の終わりの連打で飛ばさないよう、結果が出てから少しの間は受け付けない
+        static int64_t last = 0, shown = 0;
+        const int64_t now = RawKeyboard::Now();
+        if (now - last > RawKeyboard::MsToTicks(500)) { shown = now; }
+        last = now;
+        const bool open = now - shown > RawKeyboard::MsToTicks(1000);
+        for (const auto* keys : { &Config.DonInputLeft, &Config.DonInputRight }) {
+            for (int key : *keys) {
+                if (gamepad::IsCode(key)) { Input::GetInstance().HitKeyProcess(key, KeyState::Down, [&] { if (open) { BackInputProc(); } }); }
+            }
+        }
+    }
     if (NowScene == Scene::Result) { Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, BackInputProc); }
 #else
     Touch.Process(TouchType::Other, BackInputProc, Skin.Base->Result.Image.Back);

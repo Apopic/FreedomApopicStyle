@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "../Platform/Sys.hpp"
 #include "RawInputQueue.hpp"
+#include "Gamepad.hpp"
 #include <cstdint>
 #ifndef __ANDROID__
 #ifndef NOMINMAX
@@ -19,7 +20,9 @@
 
 #ifndef __ANDROID__
 #include <dwmapi.h>
+#include <hidsdi.h>
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "hid.lib")
 
 inline bool ApplyDarkWindowMode(HWND window) {
     const BOOL dark = TRUE;
@@ -218,6 +221,7 @@ inline LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
 
 // 演奏判定用の低遅延キー入力。
 // 専用スレッドで Raw Input を受け取り、押下時刻を QueryPerformanceCounter で記録する。
+// ゲームパッド・太鼓コントローラー (HID) のボタンも、キーと同じイベントにして渡す (番号は Gamepad.hpp)。
 // メインループが描画や ScreenFlip の VSync 待ちで止まっていても、押した瞬間の時刻で判定できる。
 class RawKeyboard {
 public:
@@ -284,6 +288,8 @@ public:
     void Reregister() {
         if (HWND hwnd = m_Window.load()) { PostMessage(hwnd, ReregisterMessage, 0, 0); }
     }
+    // ゲームパッドで今押しているボタン (gamepad::Bit の並び)。メニューの操作用
+    uint32_t PadMask() const { return m_PadMask.load(std::memory_order_relaxed); }
     static double TicksToMs(int64_t ticks) {
         static const double freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return (double)f.QuadPart; }();
         return ticks * 1000.0 / freq;
@@ -335,6 +341,9 @@ private:
         case WM_INPUT:
             if (self) { self->OnInput(reinterpret_cast<HRAWINPUT>(lParam)); }
             break;
+        case WM_INPUT_DEVICE_CHANGE:
+            if (self && wParam == GIDC_REMOVAL) { self->OnPadRemoved(reinterpret_cast<HANDLE>(lParam)); }
+            return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
             return 0;
@@ -348,15 +357,120 @@ private:
     static constexpr UINT ReregisterMessage = WM_APP + 1;
     static bool Register(HWND hwnd) {
         RAWINPUTDEVICE rid{ 0x01, 0x06, RIDEV_INPUTSINK, hwnd };   // Generic Desktop / Keyboard
-        return RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE;
+        if (RegisterRawInputDevices(&rid, 1, sizeof(rid)) == FALSE) { return false; }
+        // ジョイスティック・ゲームパッド。登録できなくてもキーボードは使う
+        RAWINPUTDEVICE pads[2] = { { 0x01, 0x04, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd }, { 0x01, 0x05, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd } };
+        RegisterRawInputDevices(pads, 2, sizeof(pads[0]));
+        return true;
+    }
+
+    // ---- ゲームパッド (HID) ----
+    struct PadDevice {
+        std::vector<BYTE> Preparsed;
+        bool Ok = false;
+        bool HasHat = false, HasZ = false;
+        LONG HatMin = 0, HatMax = 0, ZMin = 0, ZMax = 0;
+        USHORT ZBits = 0;
+        ULONG MaxButtons = 0;
+        std::vector<USAGE> Usages;
+    };
+
+    PadDevice& PadOf(HANDLE handle) {
+        const auto found = m_Pads.find(handle);
+        if (found != m_Pads.end()) { return found->second; }
+        PadDevice& pad = m_Pads[handle];
+        UINT size = 0;
+        if (GetRawInputDeviceInfoW(handle, RIDI_PREPARSEDDATA, nullptr, &size) != 0 || size == 0) { return pad; }
+        pad.Preparsed.resize(size);
+        if (GetRawInputDeviceInfoW(handle, RIDI_PREPARSEDDATA, pad.Preparsed.data(), &size) == (UINT)-1) { return pad; }
+        const auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(pad.Preparsed.data());
+        HIDP_CAPS caps{};
+        if (HidP_GetCaps(data, &caps) != HIDP_STATUS_SUCCESS) { return pad; }
+        pad.MaxButtons = HidP_MaxUsageListLength(HidP_Input, HID_USAGE_PAGE_BUTTON, data);
+        pad.Usages.resize(pad.MaxButtons);
+        std::vector<HIDP_VALUE_CAPS> values(caps.NumberInputValueCaps);
+        USHORT count = caps.NumberInputValueCaps;
+        if (count > 0 && HidP_GetValueCaps(HidP_Input, values.data(), &count, data) == HIDP_STATUS_SUCCESS) {
+            for (USHORT i = 0; i < count; ++i) {
+                const auto& v = values[i];
+                if (v.UsagePage != HID_USAGE_PAGE_GENERIC) { continue; }
+                auto covers = [&](USAGE usage) { return v.IsRange ? v.Range.UsageMin <= usage && usage <= v.Range.UsageMax : v.NotRange.Usage == usage; };
+                // 最大値が符号付きで読まれて負になる機器があるので、その時はビット数から決める
+                const LONG min = v.LogicalMin, max = v.LogicalMax > v.LogicalMin ? v.LogicalMax : (v.BitSize > 0 && v.BitSize < 31 ? (1L << v.BitSize) - 1 : v.LogicalMax);
+                if (covers(HID_USAGE_GENERIC_HATSWITCH)) { pad.HasHat = true; pad.HatMin = min; pad.HatMax = max; }
+                if (covers(HID_USAGE_GENERIC_Z)) { pad.HasZ = true; pad.ZMin = min; pad.ZMax = max; pad.ZBits = v.BitSize; }
+            }
+        }
+        pad.Ok = true;
+        return pad;
+    }
+
+    void PushPad(const std::vector<gamepad::Change>& changes, int64_t time) {
+        m_PadMask.store(m_PadState.Merged(), std::memory_order_relaxed);
+        for (const auto& change : changes) { m_Events.Push({ static_cast<uint8_t>(change.Code), change.Down, time }); }
+    }
+
+    void OnPadRemoved(HANDLE handle) {
+        std::vector<gamepad::Change> changes;
+        m_PadState.Remove(reinterpret_cast<uintptr_t>(handle), changes);
+        m_Pads.erase(handle);
+        PushPad(changes, Now());
+    }
+
+    void OnPadInput(const RAWINPUT& raw, int64_t time) {
+        std::vector<gamepad::Change> changes;
+        if (m_Foreground != nullptr && GetForegroundWindow() != m_Foreground) {
+            m_PadState.Clear(changes);
+            m_PadMask.store(0, std::memory_order_relaxed);
+            return;
+        }
+        PadDevice& pad = PadOf(raw.header.hDevice);
+        if (!pad.Ok) { return; }
+        const auto data = reinterpret_cast<PHIDP_PREPARSED_DATA>(pad.Preparsed.data());
+        const auto device = reinterpret_cast<uintptr_t>(raw.header.hDevice);
+        const auto& hid = raw.data.hid;
+        for (DWORD n = 0; n < hid.dwCount; ++n) {
+            const auto report = reinterpret_cast<PCHAR>(const_cast<BYTE*>(hid.bRawData) + (size_t)n * hid.dwSizeHid);
+            const uint32_t before = m_PadState.Of(device);
+            uint32_t mask = before;
+            // 報告の種類が違う (ボタンの入っていない報告など) 時は、その分の状態を変えない
+            ULONG length = pad.MaxButtons;
+            if (pad.MaxButtons > 0 && HidP_GetUsages(HidP_Input, HID_USAGE_PAGE_BUTTON, 0, pad.Usages.data(), &length, data, report, hid.dwSizeHid) == HIDP_STATUS_SUCCESS) {
+                mask &= ~((1u << gamepad::ButtonCount) - 1);
+                for (ULONG i = 0; i < length; ++i) { mask |= gamepad::ButtonMask(pad.Usages[i]); }
+            }
+            ULONG value = 0;
+            if (pad.HasHat && HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, HID_USAGE_GENERIC_HATSWITCH, &value, data, report, hid.dwSizeHid) == HIDP_STATUS_SUCCESS) {
+                const uint32_t hat = gamepad::Bit(gamepad::HatUp) | gamepad::Bit(gamepad::HatDown) | gamepad::Bit(gamepad::HatLeft) | gamepad::Bit(gamepad::HatRight);
+                mask = (mask & ~hat) | gamepad::HatMask((LONG)value - pad.HatMin, pad.HatMax - pad.HatMin + 1);
+            }
+            if (pad.HasZ && HidP_GetUsageValue(HidP_Input, HID_USAGE_PAGE_GENERIC, 0, HID_USAGE_GENERIC_Z, &value, data, report, hid.dwSizeHid) == HIDP_STATUS_SUCCESS) {
+                // 符号付きの軸は、ビット数に合わせて符号を広げる
+                LONG z = (LONG)value;
+                if (pad.ZMin < 0 && pad.ZBits > 0 && pad.ZBits < 32 && (value & (1u << (pad.ZBits - 1)))) { z = (LONG)(value | ~((1u << pad.ZBits) - 1)); }
+                const uint32_t axis = gamepad::Bit(gamepad::AxisMinus) | gamepad::Bit(gamepad::AxisPlus);
+                mask = (mask & ~axis) | gamepad::AxisMask(z, pad.ZMin, pad.ZMax, before);
+            }
+            m_PadState.Update(device, mask, changes);
+        }
+        PushPad(changes, time);
     }
 
     void OnInput(HRAWINPUT handle) {
         const int64_t time = Now();
 
-        RAWINPUT raw{};
-        UINT size = sizeof(raw);
-        if (GetRawInputData(handle, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) == (UINT)-1) {
+        // ゲームパッドの報告は機器ごとに長さが違うので、先に長さを聞く
+        UINT size = 0;
+        if (GetRawInputData(handle, RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 || size == 0) {
+            return;
+        }
+        m_InputBuffer.resize(std::max<size_t>(size, sizeof(RAWINPUT)));
+        if (GetRawInputData(handle, RID_INPUT, m_InputBuffer.data(), &size, sizeof(RAWINPUTHEADER)) == (UINT)-1) {
+            return;
+        }
+        const RAWINPUT& raw = *reinterpret_cast<const RAWINPUT*>(m_InputBuffer.data());
+        if (raw.header.dwType == RIM_TYPEHID) {
+            OnPadInput(raw, time);
             return;
         }
         if (raw.header.dwType != RIM_TYPEKEYBOARD) {
@@ -387,6 +501,10 @@ private:
     HWND m_Foreground = nullptr;
     std::atomic_bool m_Active = false;
     bool m_KeyDown[256]{};          // 入力スレッド専用
+    std::vector<BYTE> m_InputBuffer;                // 入力スレッド専用
+    std::map<HANDLE, PadDevice> m_Pads;             // 入力スレッド専用
+    gamepad::State m_PadState;                      // 入力スレッド専用
+    std::atomic<uint32_t> m_PadMask = 0;
     RawInputQueue<Event> m_Events;
 };
 

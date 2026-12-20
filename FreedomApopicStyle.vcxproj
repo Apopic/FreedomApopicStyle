@@ -127,6 +127,11 @@
     <ClCompile Include="Scenes\MultiRoom.cpp" />
     <ClCompile Include="Scenes\Loading.cpp" />
     <ClCompile Include="Scenes\Playing.cpp" />
+    <ClCompile Include="Scenes\PlayingDan.cpp" />
+    <ClCompile Include="Scenes\PlayingVoice.cpp" />
+    <ClCompile Include="Scenes\PlayingPause.cpp" />
+    <ClCompile Include="Scenes\PlayingBranch.cpp" />
+    <ClCompile Include="Scenes\PlayingDraw.cpp" />
     <ClCompile Include="Scenes\Result.cpp" />
     <ClCompile Include="System\HitStatistics.cpp" />
     <ClCompile Include="System\ConfigRecommendations.cpp" />
@@ -166,6 +171,7 @@
     <ClInclude Include="Library\EditorLayout.hpp" />
     <ClInclude Include="Library\JiroNumber.hpp" />
     <ClInclude Include="Library\SafeFile.hpp" />
+    <ClInclude Include="Library\Gamepad.hpp" />
     <ClInclude Include="Library\PreviewRoll.hpp" />
     <ClInclude Include="Library\ExString.hpp" />
     <ClInclude Include="Library\Input.hpp" />
