@@ -330,7 +330,7 @@ void Game::BuildConfigItems() {
         { { 0, "既定" }, { 1, "WASAPI" }, { 2, "XAudio2" }, { 3, "MME (waveOut)" }, { 4, "ASIO" } }, true));
 #endif
     sound.Items.push_back(Bool("Exclusive", "WASAPI を排他モードで使う (遅延が小さくなる)", Config.Exclusive, true));
-    sound.Items.push_back(IntChoice("SampleRate", "出力のサンプリングレート", Config.SampleRate,
+    sound.Items.push_back(IntChoice("SampleRate", "BufferSize の長さの基準にするサンプリングレート (出力は機器の設定のレートで行う)", Config.SampleRate,
         { { 44100, "44100 Hz" }, { 48000, "48000 Hz" }, { 96000, "96000 Hz" }, { 192000, "192000 Hz" } }, true));
     sound.Items.push_back(Number("BufferSize", "小さいほど低遅延 (途切れる時は大きく)", Config.BufferSize, _ConfigData::MinBufferSize, 8192, 32, 0, true));
     // 24 を下限の追加段階とし、従来の 32 刻みは維持する。
