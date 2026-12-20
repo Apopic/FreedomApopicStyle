@@ -78,6 +78,7 @@
 #include "Library/SkinCatalog.hpp"
 #include "Library/EditorForms.hpp"
 #include "Library/EditorAutosave.hpp"
+#include "Library/ChartCheck.hpp"
 #include "Library/TempoEstimate.hpp"
 #include "Library/AudioAlignment.hpp"
 #include "Library/TimeStretch.hpp"

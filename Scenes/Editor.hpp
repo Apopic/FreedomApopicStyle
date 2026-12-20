@@ -10,7 +10,7 @@
 
     // 編集画面のボタンの絵 (None は文字のボタン)
     Scene EditorReturnScene=Scene::ModeSelect;
-    enum class EditorIcon : uint8_t { None, Save, Test, Close, Play, Stop, Undo, Redo, Insert, Delete, Fold, Unfold, AudioLength, DemoStart, WaveAlign, Header, Command, Gimmick, Estimate, Left, Right, Note, CommandDelete, BpmAnalyze, JiroFix, Select, Copy, Cut, Paste, SpeedDown, SpeedUp, SpeedValue, JiroPreview, TaikoSound, Visible, Hidden };
+    enum class EditorIcon : uint8_t { None, Save, Test, Close, Play, Stop, Undo, Redo, Insert, Delete, Fold, Unfold, AudioLength, DemoStart, WaveAlign, Header, Command, Gimmick, Estimate, Left, Right, Note, CommandDelete, BpmAnalyze, JiroFix, Select, Copy, Cut, Paste, SpeedDown, SpeedUp, SpeedValue, JiroPreview, TaikoSound, Visible, Hidden, Check };
     struct EditorButton {
         UIRect Rect;
         std::string Label;              // 絵のボタンでは名前 (マウスを乗せると出す)
@@ -39,7 +39,11 @@
         int CursorSlot = 0;
         struct Snapshot { tja::Document Doc; std::vector<std::pair<int, int>> Folds; int Course = 0; std::vector<std::pair<int, int>> OpenFolds; };
         std::vector<Snapshot> Undo, Redo;
-        enum class PanelType { None, Commands, Header, Grid, Estimate, Gimmick } Panel = PanelType::None;
+        enum class PanelType { None, Commands, Header, Grid, Estimate, Gimmick, Check } Panel = PanelType::None;
+        // 譜面チェック (Library/ChartCheck.hpp)
+        std::vector<chartcheck::Issue> CheckIssues;
+        int CheckTop = 0;               // 一覧の先頭の行
+        int CheckSelected = -1;         // 最後に移動した指摘
         // 範囲選択 (Shift+クリック / Shift+矢印): 位置は小節番号 + 小節の中の分数
         bool Selecting = false;
         int SelMeasure = 0;
@@ -137,6 +141,13 @@
 #else
     void EditorPick(int kind, bool, bool audio, const fs::path& folder, const std::wstring&);
 #endif
+    // ---- 譜面チェック ----
+    void EditorRunCheck();
+    void EditorCheckProc(const PointerState& pt);
+    void EditorCheckDraw(const FontData& sfont);
+    void EditorCheckJump(int index);
+    int EditorCheckRows() const;
+    UIRect EditorCheckRow(int row) const;
     // ---- 自動保存と復元 ----
     static fs::path EditorAutoSaveFolder();
     // 変更から少し経ったら別スレッドで書く (now: 待たずに今すぐ書き終える)
