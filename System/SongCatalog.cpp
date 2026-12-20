@@ -9,7 +9,14 @@ std::string Game::PathToU8(const fs::path& path) {
 }
 
 fs::path Game::U8ToPath(const std::string& str) {
-    return fs::path(std::u8string(str.begin(), str.end()));
+    try { return fs::path(std::u8string(str.begin(), str.end())); }
+    catch (const std::exception&) {}
+    // UTF-8 として読めない (古い版が Shift_JIS で書いた記録の名前など): 例外で止めず、この PC の文字コードとして読む
+    try { return fs::path(str); }
+    catch (const std::exception&) {}
+    std::string safe;
+    for (const unsigned char c : str) { safe.push_back(c < 0x80 ? (char)c : '_'); }
+    return fs::path(safe);
 }
 
 bool Game::GenreHasCharts(const GenreData& genre, bool dan) {
