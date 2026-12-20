@@ -11,6 +11,9 @@ std::string GetInputText(std::string theme = "", std::string initial = "", bool*
 bool AskYesNo(const std::string& title, const std::string& message);
 #endif
 void ShowErrorDialog(const std::string& text);
+// ダイアログを出さずに、内容をためておく (画面なしで動かす時)
+void SetSilentErrors(bool on);
+std::vector<std::string> TakeSilentErrors();
 std::string DescribeException(const std::exception& e);
 
 class _ConfigData {
@@ -132,7 +135,9 @@ public:
 #endif
     }
 
+    bool NoWrite = false;       // 設定ファイルに書かない (判定の確認など、ふだんの設定を変えずに動かす時)
     void Write() {
+        if (NoWrite) { return; }
         BufferSize = std::max(BufferSize, MinBufferSize);
         FrameRate = std::clamp(FrameRate, 0, 1000);
         // 一時的に有効にした次郎形式は保存しない (保存するのは元の値)
@@ -437,7 +442,7 @@ public:
             replacement.Dispose();
             IsLoading = false;
             return true;
-        } catch (const std::exception& e) { if (error) { *error=e.what(); } }
+        } catch (const std::exception& e) { if (error) { *error=DescribeException(e); } }
         catch (...) { if (error) { *error="不明なエラー"; } }
         replacement.Dispose();
         IsLoading = false;
@@ -472,12 +477,8 @@ public:
         auto fail = [&](const std::string& what) {
             ((void)0);
             IsLoading = false;
-            const std::string message = "スキン「" + name + "」を読み込めませんでした (" + what + ")";
-#ifndef __ANDROID__
-            MessageBoxA(NULL, message.c_str(), "エラー", MB_ICONERROR);
-#else
-            ShowToast(message);
-#endif
+            ShowErrorDialog("スキン「" + name + "」を読み込めませんでした。\n場所: Skins/" + name + "/skinconfig.json\n原因: " + what
+                + (name != "Default" ? "\n\nDefault スキンで続けます。" : ""));
         };
         std::string error;
         if (TryLoad(requested, &error)) { return; }

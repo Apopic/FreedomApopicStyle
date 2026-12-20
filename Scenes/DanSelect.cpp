@@ -1,6 +1,7 @@
 ﻿#include "../Game.hpp"
 
 void Game::DanSelectInit() {
+    CatalogFinish();        // 曲の一覧を裏で読んでいる途中なら、終わるのを待つ
 
 #ifndef __ANDROID__
     sys::SetDropEnabled(true);
@@ -25,11 +26,9 @@ void Game::DanSelectInit() {
     }
 
     if (BoxDatas.empty()) {
-#ifndef __ANDROID__
-        MessageBox(NULL, TEXT("譜面がありません。"), TEXT("エラー"), MB_ICONERROR);
-#else
-        ShowToast("譜面がありません。");
-#endif
+        ShowErrorDialog(std::string("段位の譜面がありません。\n")
+            + "譜面フォルダ (設定の「譜面フォルダ」。初めは Songs) に、.tja と音源の入ったフォルダを入れてください。\n今の譜面フォルダ: "
+            + [&] { std::string s; for (const auto& d : Config.SongDirectories) { s += (s.empty() ? "" : " / ") + PathToU8(ResolveSongDirectory(d)); } return s.empty() ? std::string("(なし)") : s; }());
         NowScene = Scene::ModeSelect;
         return;
     }

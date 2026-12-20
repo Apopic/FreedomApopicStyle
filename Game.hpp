@@ -13,6 +13,7 @@ private:
 
     bool CleanupDone=false;
 public:
+    explicit Game(bool verify = false) : Config(verify ? _ConfigData(_ConfigData::DefaultsTag{}) : _ConfigData()) {}
     ~Game() noexcept;
     void Cleanup() noexcept;
 #define FAS_GAME_MEMBER_DECLARATIONS

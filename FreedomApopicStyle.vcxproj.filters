@@ -129,6 +129,9 @@
     <ClCompile Include="Scenes\EditorDraw.cpp">
       <Filter>ソース ファイル\Scenes</Filter>
     </ClCompile>
+    <ClCompile Include="System\Verify.cpp">
+      <Filter>ソース ファイル\System</Filter>
+    </ClCompile>
     <ClCompile Include="System\Recorder.cpp">
       <Filter>ソース ファイル\System</Filter>
     </ClCompile>

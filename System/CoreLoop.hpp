@@ -139,4 +139,12 @@
 
     void Main();
     void ShowCrashNotice();
+
+    // 操作を止めずに知らせる (画面の上に数秒出す)。ReportProblem は problems.txt にも詳しく残す
+    std::string NoticeText;
+    std::chrono::steady_clock::time_point NoticeUntil{};
+    void ShowNotice(std::string text, int seconds = 8);
+    void ReportProblem(const std::string& summary, const std::vector<std::string>& details);
+    void DrawNotice();
+    void DrawCatalogWait();
 #endif // FAS_GAME_MEMBER_DECLARATIONS

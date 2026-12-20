@@ -4,7 +4,7 @@
 
 bool Game::Init() {
 
-    {
+    if (!Verify.Active) {
         std::error_code ec;
         fs::remove(GetExecutablePath() / "temp.tja", ec);
     }
@@ -81,9 +81,10 @@ bool Game::Init() {
 #endif
     Skin.Init();
     Skin.Load(Config.SkinName, Config);
-    EnumChart(Config.SongDirectories);
+    if (!Verify.Active) { EnumChartAsync(Config.SongDirectories); }     // 曲の一覧は裏で読む (曲が多くても、すぐにタイトルを出す)
 
 #ifndef __ANDROID__
+    if (Verify.Active) { return true; }     // 判定の確認: 窓を出さず、入力も受けない
     gfx::SetWindowVisible(true);
     gfx::RaiseWindow();
     // 失敗した場合は従来のウィンドウメッセージによる入力判定で動作する
@@ -99,7 +100,8 @@ void Game::UpdateSceneFade() {
     const auto now = gameclock::Now();
     if (Fade.PendingScene) {
         NowScene = MemScene;
-        if (Fade.FullBlackAt && now - *Fade.FullBlackAt >= std::chrono::milliseconds(100)) {
+        // 曲の一覧をまだ読んでいる時は、暗いまま待ってから選曲へ入る
+        if (Fade.FullBlackAt && now - *Fade.FullBlackAt >= std::chrono::milliseconds(100) && CatalogReadyFor(*Fade.PendingScene)) {
             NowScene = *Fade.PendingScene;
             Fade.PendingScene.reset();
             Fade.FullBlackAt.reset();
@@ -137,6 +139,7 @@ void Game::Draw() {
         // last presented frame instead of drawing an invalid previous scene.
         Fade.DrawPrevious(Skin);
         Fade.Draw(Skin);
+        if (Fade.FullBlackAt && CatalogLoading() && (*Fade.PendingScene == Scene::SongSelect || *Fade.PendingScene == Scene::DanSelect)) { DrawCatalogWait(); }
         return;
     }
     if (NowScene != MemScene) {
@@ -380,10 +383,14 @@ void Game::Proc() {
     CheckRawInputAlive();
 #endif
     OnlineUpdate();
+    CatalogPoll();
+#ifndef __ANDROID__
+    VerifyTick();
+#endif
     // 協調型の保守タスク。1 回の Proc では 1 種類だけ実行する。
     // 遅れた分をまとめて実行せず、入力・判定に実行機会を返す。
     const auto maintenanceNow = std::chrono::steady_clock::now();
-    if (maintenanceNow >= MaintenanceNext) {
+    if (!Verify.Active && maintenanceNow >= MaintenanceNext) {
         MaintenanceNext = maintenanceNow + std::chrono::milliseconds(5);
         switch (MaintenancePhase++ % 3) {
         case 0: DiscordUpdate(); break;
@@ -404,7 +411,7 @@ void Game::Proc() {
     if (Fade.PendingScene || NowScene != MemScene) { return; }
     switch (NowScene) {
     case Scene::Title:
-        TitleProc();
+        if (!Verify.Active) { TitleProc(); }
         break;
     case Scene::ModeSelect:
         ModeSelectProc();
@@ -475,13 +482,81 @@ void Game::ShowCrashNotice() {
 #endif
 }
 
+void Game::ShowNotice(std::string text, int seconds) {
+    NoticeText = std::move(text);
+    NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+#ifdef __ANDROID__
+    ShowToast(NoticeText);
+#endif
+}
+
+// 続けられる不具合 (読めない譜面・鳴らせない音源など) を知らせる。画面には見出しだけを出し、詳しい内容は problems.txt に足す
+void Game::ReportProblem(const std::string& summary, const std::vector<std::string>& details) {
+    if (Verify.Active) { return; }      // 判定の確認では、何も書かない
+    const fs::path file = GetExecutablePath() / "problems.txt";
+    std::error_code ec;
+    // 大きくなりすぎたら、古い方を捨てる
+    if (const auto size = fs::file_size(file, ec); !ec && size > 512 * 1024) {
+        std::string keep;
+        if (std::ifstream in(file, std::ios::binary); in) {
+            in.seekg(-(std::streamoff)(256 * 1024), std::ios::end);
+            keep.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (const size_t line = keep.find("\n["); line != std::string::npos) { keep.erase(0, line + 1); }
+        }
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "\xEF\xBB\xBF" << keep;
+    }
+    const bool fresh = !fs::exists(file, ec);
+    bool written = false;
+    if (std::ofstream out(file, std::ios::binary | std::ios::app); out) {
+        if (fresh) { out << "\xEF\xBB\xBF"; }
+        char stamp[32] = "";
+        const std::time_t now = std::time(nullptr);
+        std::tm tm{};
+#ifndef __ANDROID__
+        localtime_s(&tm, &now);
+#else
+        localtime_r(&now, &tm);
+#endif
+        std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tm);
+        out << "[" << stamp << "] " << summary << "\r\n";
+        for (const auto& line : details) { out << "    " << line << "\r\n"; }
+        written = out.good();
+    }
+    ShowNotice(summary + (written && !details.empty() ? "  (詳しくは problems.txt)" : ""));
+}
+
+void Game::DrawNotice() {
+    if (NoticeText.empty()) { return; }
+    if (std::chrono::steady_clock::now() >= NoticeUntil) { NoticeText.clear(); return; }
+#ifndef __ANDROID__
+    if (Exporting()) { return; }
+    const FontData& font = ConfigSmallFont();
+    const float w = (float)Skin.Info.Resolution.X, lh = ConfigLineHeight();
+    const std::string text = FitText(NoticeText, font.Handle, w - 48, false);
+    const float tw = ConfigTextWidth(text.c_str());
+    const UIRect back{ (w - tw) * 0.5f - 16.0f, 6.0f, (w + tw) * 0.5f + 16.0f, 6.0f + lh * 1.5f };
+    UIBox(back, gfx::Rgb(24, 16, 8), 240);
+    UIBox(back, gfx::Rgb(255, 170, 40), 255, false);
+    UIText(font, w * 0.5f, (back.T + back.B) * 0.5f, text, gfx::Rgb(255, 225, 150), 1);
+#endif
+}
+
+// 選曲へ入る前に、曲の一覧を読み終わるのを待っている間の表示
+void Game::DrawCatalogWait() {
+    const size_t done = CatalogDone, total = CatalogTotal;
+    std::string text = "曲を読み込んでいます…";
+    if (total > 0) { text += "  " + std::to_string(std::min(done, total)) + " / " + std::to_string(total); }
+    UIText(ConfigSmallFont(), (float)Skin.Info.Resolution.X * 0.5f, (float)Skin.Info.Resolution.Y * 0.5f, text, gfx::Rgb(230, 230, 235), 1);
+}
+
 void Game::Main() {
     struct CleanupGuard { Game& GameRef; ~CleanupGuard() { GameRef.Cleanup(); } } cleanup{*this};
 
     if (!Init()) {
         return;
     }
-    ShowCrashNotice();
+    if (!Verify.Active) { ShowCrashNotice(); }
 
     libarrier::Timer WaitTimer;
     WaitTimer.Start();
@@ -529,6 +604,7 @@ void Game::Main() {
             break;
         }
 #ifndef __ANDROID__
+        if (Recorder.Active && Verify.Active) { VerifyStep(); continue; }     // 判定の確認 (画面に出さずにリプレイを進める)
         if (Recorder.Active) { RecorderStep(); continue; }      // リプレイを動画に書き出している
 #endif
         if (Config.WaitVSync && Config.FastInput) {
@@ -545,6 +621,7 @@ void Game::Main() {
 #ifndef __ANDROID__
                 RecorderOverlay();
 #endif
+                DrawNotice();
                 gfx::Present(Config.FastInput);
                 if (PresentCadence.Frame(1000.0 / std::max(RefreshRate, 1))) { fastScale = std::max(0.0, fastScale - 0.25); }
                 else { fastScale = std::min(1.0, fastScale + 0.01); }
@@ -565,6 +642,7 @@ void Game::Main() {
 #ifndef __ANDROID__
             RecorderOverlay();
 #endif
+            DrawNotice();
             Proc();
             gfx::Present(Config.FastInput);
             PresentCadence.Frame(Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
@@ -592,6 +670,7 @@ void Game::Cleanup() noexcept {
     attempt([&]{ if(Editor.EstimateTask.valid()) Editor.EstimateTask.wait(); });
     attempt([&]{ EditorAutoSave(true); });      // 保存していない譜面を残す (次に開いた時に復元できる)
     attempt([&]{ if(ChartWatchTask.valid()) ChartWatchTask.wait(); });
+    attempt([&]{ if(CatalogTask.valid()) CatalogTask.wait(); });
     attempt([&]{ if(SkinWatchTask.valid()) SkinWatchTask.wait(); });
 #ifndef __ANDROID__
     attempt([&]{ RecorderShutdown(); });

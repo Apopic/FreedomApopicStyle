@@ -624,8 +624,8 @@
     };
 
     // ディレクトリを 1 回だけ列挙し、genre.ini があればジャンルとしてまとめる
-    void ScanChartDirectory(std::vector<std::unique_ptr<BoxData>>& out, const fs::path& dirpath, const GenreData* genre, std::vector<ChartScanItem>& items);
-    void ScanChartEntries(std::vector<std::unique_ptr<BoxData>>& out, const std::vector<fs::directory_entry>& entries, const GenreData* genre, std::vector<ChartScanItem>& items);
+    static void ScanChartDirectory(std::vector<std::unique_ptr<BoxData>>& out, const fs::path& dirpath, const GenreData* genre, std::vector<ChartScanItem>& items);
+    static void ScanChartEntries(std::vector<std::unique_ptr<BoxData>>& out, const std::vector<fs::directory_entry>& entries, const GenreData* genre, std::vector<ChartScanItem>& items);
 
     // 譜面フォルダの設定値 (UTF-8) を実際のパスにする。相対パスは実行ファイルのフォルダから
     static fs::path ResolveSongDirectory(const std::string& dir);
@@ -639,7 +639,25 @@
     uint64_t ChartWatchGeneration = 0, ChartWatchTaskGeneration = 0;
     bool ChartReloadPending = false;
     std::chrono::steady_clock::time_point ChartWatchLast{};
+    // 曲の一覧: 作る所 (BuildCatalog) はワーカースレッドでも動き、入れ替え (ApplyCatalog) はメインスレッドでする
+    struct CatalogBuild {
+        std::vector<std::unique_ptr<BoxData>> Boxes;
+        catalog::Snapshot Baseline;
+        std::vector<std::pair<std::string, uint64_t>> Charts, Vanished;     // 場所の変わった譜面を見分ける
+        std::vector<std::pair<std::string, std::string>> Failed;            // 読めなかった譜面と理由
+    };
+    static CatalogBuild BuildCatalog(const std::vector<std::string>& dir, std::atomic<size_t>* done, std::atomic<size_t>* total);
+    void ApplyCatalog(CatalogBuild&& build);
+    std::future<CatalogBuild> CatalogTask;
+    std::atomic<size_t> CatalogDone = 0, CatalogTotal = 0;
+    std::string CatalogApplied;             // 反映した時に選曲画面へ出す言葉
     void EnumChart(const std::vector<std::string>& dir);
+    void EnumChartAsync(const std::vector<std::string>& dir, std::string applied = {});
+    bool CatalogLoading() const { return CatalogTask.valid(); }
+    bool CatalogReady() const;
+    void CatalogFinish();
+    void CatalogPoll();
+    bool CatalogReadyFor(Scene scene);
     // 譜面の中身の番号 → 今の場所 (FavoriteKey)。場所の変わった譜面のリプレイを探すのにも使う
     std::unordered_map<uint64_t, std::string> ChartKeyByHash;
     void RelinkMovedCharts(const std::vector<std::pair<std::string, uint64_t>>& charts, const std::vector<std::pair<std::string, uint64_t>>& vanished);

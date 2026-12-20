@@ -150,6 +150,7 @@
     <ClCompile Include="Scenes\EditorDraw.cpp" />
     <ClCompile Include="System\Recorder.cpp" />
     <ClCompile Include="System\Replay.cpp" />
+    <ClCompile Include="System\Verify.cpp" />
     <ClCompile Include="System\SongFilter.cpp" />
     <ClCompile Include="System\CoreLoop.cpp" />
   </ItemGroup>

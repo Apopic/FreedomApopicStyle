@@ -70,6 +70,21 @@ void Game::RecorderStart() {
     if (Recorder.Active || !Replay.Playing || !Replay.Export) { return; }
     if (Recorder.Muxer.joinable()) { Recorder.Muxer.join(); }
     Replay.Export = false;      // 失敗したらふつうに再生する
+    if (Verify.Active) {
+        // 判定の確認: 動画は作らず、決まった時刻で進めるだけ
+        Recorder.Fps = 60;
+        Recorder.Sounds.clear();
+        Recorder.Songs.clear();
+        Recorder.SongEnd = Recorder.VoiceEnd = Recorder.Shift = 0;
+        Recorder.ResultAt.reset();
+        Recorder.Frame = 0;
+        Recorder.Reading = 0;
+        Recorder.BeganAt = std::chrono::steady_clock::now();
+        gameclock::Set(gameclock::Now());
+        Recorder.StartedAt = gameclock::Now();
+        Recorder.Active = true;
+        return;
+    }
     Recorder.Ffmpeg = rec::FindFfmpeg(GetExecutablePath());
     if (Recorder.Ffmpeg.empty()) { RecorderStatus("ffmpeg が見つからないため書き出せません (設定の「動画とツール」から導入できます)"); gameclock::Release(); return; }
     Recorder.Width = gfx::LogicalWidth();
@@ -203,6 +218,7 @@ std::vector<float> Game::RecorderMix(const std::vector<RecorderState::Song>& son
 // 描くのを終えて、音を付けてまとめる (別スレッド)。save でなければ捨てる
 void Game::RecorderFinish(bool save) {
     if (!Recorder.Active) { return; }
+    if (Verify.Active) { Recorder.Active = false; gameclock::Release(); return; }
     while (Recorder.Reading > 0) {
         const size_t before = Recorder.Reading;
         RecorderReadFrame(true);

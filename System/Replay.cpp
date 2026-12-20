@@ -67,6 +67,11 @@ void Game::ReplayStart(const fs::path& path, bool exporting) {
     auto data = replay::Load(path);
     if (!data) { Replay.Message = "リプレイを読めません (壊れているか、別の版のファイルです)"; return; }
     std::error_code ec;
+    if (Verify.Active) {
+        // 判定の確認: リプレイと同じフォルダに置いた譜面を使う
+        const fs::path local = Verify.Folder / U8ToPath(data->Info.Chart).filename();
+        data->Info.Chart = PathToU8(local);
+    }
     if (!fs::is_regular_file(GetExecutablePath() / U8ToPath(data->Info.Chart), ec)) {
         // 譜面を移した時は、同じ中身の譜面を使う
         if (const auto it = ChartKeyByHash.find(data->Info.ChartHash); it != ChartKeyByHash.end()) { data->Info.Chart = it->second; }
@@ -76,7 +81,7 @@ void Game::ReplayStart(const fs::path& path, bool exporting) {
         return;
     }
 #ifndef __ANDROID__
-    if (exporting && !EnsureTool(ToolKind::Ffmpeg, "動画の書き出しには ffmpeg が必要です。")) {
+    if (exporting && !Verify.Active && !EnsureTool(ToolKind::Ffmpeg, "動画の書き出しには ffmpeg が必要です。")) {
         Replay.Message = "動画の書き出しには ffmpeg が必要です";
         return;
     }

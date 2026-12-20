@@ -9,8 +9,20 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_  HINSTANCE hPrevInstance, 
 		ShowErrorDialog("エラーのため終了します。\n原因: " + reason + (log.empty() ? "" : "\n\n記録: crash\\" + log.filename().string()));
 	};
 	try {
-		std::unique_ptr<Game> game = std::make_unique<Game>();
+		// --check-replays <フォルダ> [--report <ファイル>]: リプレイを画面なしで再生して、判定の結果が変わっていないかを確かめる (System/Verify.cpp)
+		fs::path checkFolder, report;
+		int argc = 0;
+		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+			for (int i = 1; i + 1 < argc; ++i) {
+				if (std::wstring_view(argv[i]) == L"--check-replays") { checkFolder = argv[++i]; }
+				else if (std::wstring_view(argv[i]) == L"--report") { report = argv[++i]; }
+			}
+			LocalFree(argv);
+		}
+		std::unique_ptr<Game> game = std::make_unique<Game>(!checkFolder.empty());
+		if (!checkFolder.empty()) { game->VerifyBegin(checkFolder, report); }
 		game->Main();
+		if (game->Verify.Active) { return game->Verify.Done ? game->Verify.ExitCode : 1; }
 	}
 	catch (const std::exception& e) {
 		fail(DescribeException(e));

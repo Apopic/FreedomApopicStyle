@@ -141,7 +141,13 @@ bool AskYesNo(const std::string& title, const std::string& message) {
 #endif
 
 // エラーの内容をダイアログで出す (Android はトースト)
+static bool silentErrors = false;
+static std::vector<std::string> silentErrorList;
+void SetSilentErrors(bool on) { silentErrors = on; }
+std::vector<std::string> TakeSilentErrors() { return std::exchange(silentErrorList, {}); }
+
 void ShowErrorDialog(const std::string& text) {
+    if (silentErrors) { silentErrorList.push_back(text); return; }
 #ifndef __ANDROID__
     MessageBox(((HWND)sys::NativeWindow()), text.c_str(), "エラー", MB_ICONERROR);
 #else
@@ -151,6 +157,10 @@ void ShowErrorDialog(const std::string& text) {
 // 例外の内容を日本語の説明にする (読めない文字は置き換え)
 std::string DescribeException(const std::exception& e) {
     if (dynamic_cast<const std::bad_alloc*>(&e)) { return "メモリが足りません"; }
+    // JSON (スキン・設定): 何行目か・どの項目かは、元の文に入っている
+    if (dynamic_cast<const json::parse_error*>(&e)) { return std::string("JSON の書き方が正しくありません (かっこ・カンマ・引用符を確認してください): ") + e.what(); }
+    if (dynamic_cast<const json::type_error*>(&e)) { return std::string("値の種類が違います (数値の所に文字、配列の所に 1 つの値など): ") + e.what(); }
+    if (dynamic_cast<const json::out_of_range*>(&e)) { return std::string("必要な項目がありません: ") + e.what(); }
     if (const auto* se = dynamic_cast<const std::system_error*>(&e)) { return std::string("システムのエラー: ") + se->what() + " (コード " + std::to_string(se->code().value()) + ")"; }
     if (dynamic_cast<const std::out_of_range*>(&e)) { return std::string("値が範囲外です (") + e.what() + ")"; }
     if (dynamic_cast<const std::invalid_argument*>(&e)) { return std::string("値が読めません (") + e.what() + ")"; }

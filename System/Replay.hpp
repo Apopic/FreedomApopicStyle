@@ -33,6 +33,26 @@
         std::string Message;
     } Replay;
 
+    // 判定の確認 (System/Verify.cpp): リプレイを画面に出さずに再生し、記録した時の結果と比べる
+    struct VerifyState {
+        bool Active = false, Running = false, Done = false;
+        fs::path Folder, Report;
+        std::vector<fs::path> Files;
+        size_t Index = 0;
+        std::string Name;                       // 今のリプレイ
+        std::chrono::steady_clock::time_point StartedAt{};
+        std::vector<std::string> Lines;
+        int Failed = 0, ExitCode = 0;
+    } Verify;
+#ifndef __ANDROID__
+    void VerifyBegin(const fs::path& folder, const fs::path& report);
+    void VerifyTick();
+    void VerifyStep();
+    void VerifyResult();
+    void VerifyFail(const std::string& why);
+    void VerifyFinish();
+#endif
+
     static fs::path ReplayDirectory();
     // ---- 記録 ----
     void ReplayRecordInit();                    // 曲の始まり

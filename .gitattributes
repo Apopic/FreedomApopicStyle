@@ -1,0 +1,3 @@
+UnitTests/Replays/*.fasreplay binary
+UnitTests/Replays/*.tja text eol=lf
+UnitTests/Replays/*.ogg binary

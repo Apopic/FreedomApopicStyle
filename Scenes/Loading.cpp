@@ -198,11 +198,7 @@ void Game::LoadingProc() {
     // 段位道場の開始: 条件を全体条件・個別条件の順に並べる
     if (LoadData.IsDan && !DanContinue) {
         if (LoadData.DanSongs.empty()) {
-#ifndef __ANDROID__
-            MessageBox(NULL, TEXT("段位譜面に #NEXTSONG がありません。"), TEXT("エラー"), MB_ICONERROR);
-#else
-            ShowToast("段位譜面に #NEXTSONG がありません。");
-#endif
+            ShowErrorDialog(PathToU8(chartpath) + " を読み込めません。\n原因: 段位譜面 (COURSE:Dan) なのに #NEXTSONG がありません。課題曲ごとに #NEXTSONG を書いてください。");
             ReplayEnd();
             NowScene = PrevScene;
             return;
@@ -620,7 +616,7 @@ void Game::LoadingProc() {
             // 何行目のどの記述で、何が読めなかったかを出す
             std::string text(strtrim(lines[i]));
             if (text.size() > 80) { text = text.substr(0, 80) + "…"; }
-            ShowErrorDialog(std::to_string(i + 1) + " 行目の記述が不正です。\n" + text + "\n原因: " + DescribeException(e));
+            ShowErrorDialog(PathToU8(chartpath) + " の " + std::to_string(i + 1) + " 行目を読めません。\n\n" + text + "\n\n原因: " + DescribeException(e));
             ReplayEnd();
             NowScene = PrevScene;
             return;
@@ -925,12 +921,22 @@ RollType = '\0'
         // 前の曲の演奏中に先読みしていればそれを使う
         if (Dan.NextSongIndex == Dan.SongIndex && Dan.NextSong.Handle != -1) {
             Dan.NextSong.FinishAsync();
+            if (!snd::Data(Dan.NextSong.Handle)) { Dan.NextSong.Delete(); }
             Chart.SongData = Dan.NextSong;
             Dan.NextSong.Handle = -1;
             Dan.NextSongIndex = SIZE_MAX;
         }
         else {
             Chart.SongData.Load(LoadData.DanSongs[Dan.SongIndex].WavePath.string());
+        }
+    }
+    // 音源を読めなくても演奏はできるので、止めずに知らせる
+    if (Chart.SongData.Handle == -1 && !OnlineGuest) {
+        const fs::path wave = Chart.IsDanMode() ? LoadData.DanSongs[Dan.SongIndex].WavePath : LoadData.SongPath;
+        if (!wave.empty()) {
+            std::error_code ec;
+            ReportProblem("音源を読み込めないため、音なしで演奏します: " + PathToU8(wave.filename()),
+                { "譜面: " + FavoriteKey(chartpath), "音源: " + FavoriteKey(wave), fs::exists(wave, ec) ? "原因: 読めない形式か、壊れたファイルです" : "原因: ファイルがありません (WAVE: の名前とファイル名を確認してください)" });
         }
     }
     ((void)0);

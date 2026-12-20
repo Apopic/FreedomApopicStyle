@@ -131,30 +131,18 @@ std::string Game::CatalogBoxKey(const BoxData* box) {
     return box->IsGenre() ? "g:" + box->GetGenre()->FilePath : "c:" + catalog::Key(box->GetChart()->ChartPath);
 }
 
-void Game::EnumChart(const std::vector<std::string>& dir) {
-    const auto selected = BoxDataIndex < BoxDatas.size() ? CatalogBoxKey(BoxDatas[BoxDataIndex]) : std::string();
-    std::unordered_set<std::string> open;
-    auto remember = [&](const auto& boxes, auto&& self) -> void {
-        for (const auto& box : boxes) { if (box->IsGenre()) { const auto* g = box->GetGenre(); if (g->IsOpen) { open.insert(g->FilePath); } self(g->Datas, self); } }
-    };
-    remember(TempBoxDatas, remember);
-    ResetDemoSong();
-    DemoSongPlayBlank.Reset();
-    BoxDatas.clear();
-    TempBoxDatas.clear();
-
+// 譜面フォルダを調べて一覧を作る。ワーカースレッドからも呼ぶので、Game の状態には触らない
+// (done / total: 読み直しの必要な譜面のうち、読み終えた数と全体の数)
+Game::CatalogBuild Game::BuildCatalog(const std::vector<std::string>& dir, std::atomic<size_t>* done, std::atomic<size_t>* total) {
+    CatalogBuild out;
     std::vector<ChartScanItem> items;
     for (const auto& d : dir) {
         const fs::path dirpath = ResolveSongDirectory(d);
         std::error_code ec;
         if (!fs::is_directory(dirpath, ec)) { continue; }
-        ScanChartDirectory(TempBoxDatas, dirpath, nullptr, items);
+        ScanChartDirectory(out.Boxes, dirpath, nullptr, items);
     }
-    ++ChartWatchGeneration;
-    ChartWatchBaseline.Entries.clear();
-    for (const auto& item : items) { ChartWatchBaseline.Entries[catalog::Key(item.Chart->ChartPath)] = { item.Size, item.WriteTime }; }
-    ChartWatchCandidate.reset();
-    ChartReloadPending = false;
+    for (const auto& item : items) { out.Baseline.Entries[catalog::Key(item.Chart->ChartPath)] = { item.Size, item.WriteTime }; }
 
     // キャッシュ読み込み
     const fs::path cachepath = GetExecutablePath() / "chartcache.bin";
@@ -175,6 +163,7 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
     std::vector<std::string> keys(items.size());
     std::vector<char> state(items.size(), 0);
     std::vector<uint64_t> hashes(items.size(), 0);      // 譜面の中身 (移した譜面を見分ける)
+    std::vector<std::string> reasons(items.size());     // 読めなかった理由
     std::vector<size_t> needparse;
     for (size_t i = 0; i < items.size(); ++i) {
         keys[i] = PathToU8(items[i].Chart->ChartPath);
@@ -188,6 +177,8 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         }
         needparse.push_back(i);
     }
+
+    if (total) { *total = needparse.size(); }
 
     // 並列アルゴリズムの中から例外を投げると terminate するので、ワーカーの中で受け止める。
     // 1 つの譜面の読み込みで例外が出ても一覧全体を止めず、その譜面だけ読み込み失敗として扱う (次回も読み直す)
@@ -203,12 +194,17 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
             if (chart->Load(path)) {
                 if (TextLines text; text.Load(path)) { hashes[i] = replay::Hash(text.data); }
                 state[i] = 1;
+                if (done) { ++*done; }
                 return;
             }
-        } catch (...) {}
+            reasons[i] = chart->LoadError.empty() ? std::string("読めない形式です") : chart->LoadError;
+        }
+        catch (const std::exception& e) { reasons[i] = DescribeException(e); }
+        catch (...) { reasons[i] = "不明なエラー"; }
         *chart = ChartData();
         chart->ChartPath = path;
         state[i] = 2;
+        if (done) { ++*done; }
         });
     for (auto& item : items) {
         item.Chart->FolderGenre = item.FolderGenre;
@@ -216,14 +212,14 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
 
     // 場所や名前の変わった譜面に、記録・お気に入り・最近遊んだ日時を付け替える
     {
-        std::vector<std::pair<std::string, uint64_t>> charts, vanished;
+        auto& charts = out.Charts;
+        auto& vanished = out.Vanished;
         charts.reserve(items.size());
         for (size_t i = 0; i < items.size(); ++i) { charts.push_back({ FavoriteKey(items[i].Chart->ChartPath), hashes[i] }); }
         const std::unordered_set<std::string> now(keys.begin(), keys.end());
         for (const auto& [key, entry] : cached.items()) {
             if (!now.contains(key) && entry.is_object()) { vanished.push_back({ FavoriteKey(U8ToPath(key)), entry.value("hash", (uint64_t)0) }); }
         }
-        RelinkMovedCharts(charts, vanished);
     }
 
     // 今回見つかった譜面だけでキャッシュを作り直す (削除された譜面のエントリは消える)
@@ -244,19 +240,50 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         ofs.write(reinterpret_cast<const char*>(buf.data()), buf.size());
     }
 
-    if (std::ranges::count(state, 2) > 0) {
-        std::string message = "次の譜面の読み込みに失敗しました\n";
-        size_t shown = 0;
-        for (size_t i = 0; i < items.size(); ++i) {
-            if (state[i] != 2) { continue; }
-            if (++shown > 10) { message += "..."; break; }
-            message += items[i].Chart->ChartPath.string() + "\n";
-        }
-#ifndef __ANDROID__
-        MessageBox(NULL, message.c_str(), TEXT("エラー"), MB_ICONERROR);
-#else
-        ShowToast(message);
-#endif
+    // 読めなかった譜面は一覧に出さない (選んでも演奏できないため)。理由は ApplyCatalog で知らせる
+    std::unordered_set<const ChartData*> broken;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (state[i] != 2) { continue; }
+        out.Failed.push_back({ FavoriteKey(items[i].Chart->ChartPath), reasons[i] });
+        broken.insert(items[i].Chart);
+    }
+    if (!broken.empty()) {
+        auto drop = [&](auto& boxes, auto&& self) -> void {
+            std::erase_if(boxes, [&](const auto& box) { return !box->IsGenre() && broken.contains(box->GetChart()); });
+            for (auto& box : boxes) { if (box->IsGenre()) { self(box->GetGenre()->Datas, self); } }
+        };
+        drop(out.Boxes, drop);
+    }
+    return out;
+}
+
+// 作った一覧に入れ替える (メインスレッド)。開いていたジャンルと選んでいた譜面は保つ
+void Game::ApplyCatalog(CatalogBuild&& build) {
+    const auto selected = BoxDataIndex < BoxDatas.size() ? CatalogBoxKey(BoxDatas[BoxDataIndex]) : std::string();
+    std::unordered_set<std::string> open;
+    auto remember = [&](const auto& boxes, auto&& self) -> void {
+        for (const auto& box : boxes) { if (box->IsGenre()) { const auto* g = box->GetGenre(); if (g->IsOpen) { open.insert(g->FilePath); } self(g->Datas, self); } }
+    };
+    remember(TempBoxDatas, remember);
+    ResetDemoSong();
+    DemoSongPlayBlank.Reset();
+    BoxDatas.clear();
+    TempBoxDatas = std::move(build.Boxes);
+    ++ChartWatchGeneration;
+    ChartWatchBaseline = std::move(build.Baseline);
+    ChartWatchCandidate.reset();
+    ChartReloadPending = false;
+
+    // 場所や名前の変わった譜面に、記録・お気に入り・最近遊んだ日時を付け替える
+    RelinkMovedCharts(build.Charts, build.Vanished);
+
+    // 読めなかった譜面は、理由を付けて知らせる (操作は止めない。詳しい内容は problems.txt に残す)
+    if (!build.Failed.empty()) {
+        std::vector<std::string> details;
+        for (const auto& [chart, reason] : build.Failed) { details.push_back(chart + ": " + reason); }
+        const std::string first = build.Failed.front().first + " (" + build.Failed.front().second + ")";
+        ReportProblem(build.Failed.size() == 1 ? "読み込めない譜面があります: " + first
+            : "読み込めない譜面が " + std::to_string(build.Failed.size()) + " 個あります: " + first + " ほか", details);
     }
 
     auto restore = [&](auto& boxes, auto&& self) -> void {
@@ -272,6 +299,52 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         (CourseIndex >= (size_t)CourseType::Count || !BoxDatas[BoxDataIndex]->GetChart()->Courses[CourseIndex].IsPlayable)) { IsCourseSelect = false; }
 }
 
+// その場で読み直す (終わるまで戻らない)
+void Game::EnumChart(const std::vector<std::string>& dir) {
+    CatalogFinish();        // 裏で読んでいる分があれば先に反映する (移した譜面の記録の付け替えを落とさない)
+    ApplyCatalog(BuildCatalog(dir, nullptr, nullptr));
+}
+
+// 裏で読み直す。終わったら CatalogPoll が、選曲などの安全な画面で入れ替える
+void Game::EnumChartAsync(const std::vector<std::string>& dir, std::string applied) {
+    if (CatalogTask.valid()) { return; }
+    CatalogDone = 0;
+    CatalogTotal = 0;
+    CatalogApplied = std::move(applied);
+    try { CatalogTask = std::async(std::launch::async, [dir, this] { return BuildCatalog(dir, &CatalogDone, &CatalogTotal); }); }
+    catch (const std::exception&) { ApplyCatalog(BuildCatalog(dir, nullptr, nullptr)); }       // スレッドを作れない時はその場で読む
+}
+
+bool Game::CatalogReady() const {
+    return CatalogTask.valid() && CatalogTask.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+// 裏で読んでいる一覧を、終わるのを待って反映する
+void Game::CatalogFinish() {
+    if (!CatalogTask.valid()) { return; }
+    CatalogBuild build;
+    try { build = CatalogTask.get(); }
+    catch (const std::exception& e) { ReportProblem(std::string("曲の一覧を読み込めませんでした: ") + DescribeException(e), {}); return; }
+    ApplyCatalog(std::move(build));
+    if (!CatalogApplied.empty()) { ShowSelectMessage(CatalogApplied); }
+}
+
+// 読み終わっていれば、一覧を入れ替えても困らない画面で反映する
+void Game::CatalogPoll() {
+    if (!CatalogReady() || NowScene != MemScene || Fade.PendingScene) { return; }
+    const bool select = NowScene == Scene::SongSelect || NowScene == Scene::DanSelect;
+    if (!(select || NowScene == Scene::Title || NowScene == Scene::ModeSelect) || (select && (FilterUI.Open || Replay.Open))) { return; }
+    CatalogFinish();
+}
+
+// 選曲・段位道場へ入る前に呼ぶ: 一覧がまだなら false (画面は暗いまま待つ)
+bool Game::CatalogReadyFor(Scene scene) {
+    if (!CatalogTask.valid() || (scene != Scene::SongSelect && scene != Scene::DanSelect)) { return true; }
+    if (!CatalogReady()) { return false; }
+    CatalogFinish();
+    return true;
+}
+
 void Game::ChartWatchUpdate() {
     const bool safe = NowScene == Scene::SongSelect || NowScene == Scene::DanSelect || NowScene == Scene::Title || NowScene == Scene::ModeSelect;
     if (!safe) { return; }
@@ -285,9 +358,11 @@ void Game::ChartWatchUpdate() {
             }
         } catch (const std::exception&) { /* 一時的な読み込み失敗は次回の走査で再試行する */ }
     }
+    if (CatalogTask.valid()) { return; }        // 読み直している間は、次の変更を探さない
     if (ChartReloadPending && !FilterUI.Open) {
-        EnumChart(Config.SongDirectories);
-        ShowSelectMessage("譜面の変更を反映しました");
+        ChartReloadPending = false;
+        ChartWatchCandidate.reset();
+        EnumChartAsync(Config.SongDirectories, "譜面の変更を反映しました");
         return;
     }
     const auto now = std::chrono::steady_clock::now();
