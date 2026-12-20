@@ -23,7 +23,8 @@ namespace gfx {
         float Width() const;
         float Height() const;
         // targetMs: 今表示すべき動画の位置 (ミリ秒。負なら開始前)。running: 進めるか (止めると最後のフレームのまま)
-        void Sync(double targetMs, bool running);
+        // exact: そのフレームが届くまで待つ (動画に書き出す時。ふだんは待たずに、届いている中で新しいものを出す)
+        void Sync(double targetMs, bool running, bool exact = false);
         const Texture& Frame() const;
 
     private:

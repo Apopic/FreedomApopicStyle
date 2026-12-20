@@ -79,7 +79,7 @@
             MoveTimer.Reset();
         }
 
-        libarrier::Timer MoveTimer;
+        gameclock::Timer MoveTimer;
         double MoveElapsedTime = 0;
 
         struct FlyingNote {
@@ -549,7 +549,7 @@
         uint64_t AddScore = 0;
         uint64_t AllNoteCount = 0;
 
-        libarrier::Timer BranchAnimationTimer;
+        gameclock::Timer BranchAnimationTimer;
         double BranchAnimationTime = 0.2;
         BranchType NowBranchFlag = BranchType::Null;
         ABranchType NowBranchAnimation = ABranchType::Null;
@@ -561,15 +561,15 @@
 
         MovieData Movie;
 
-        libarrier::Timer NowTime;
+        gameclock::Timer NowTime;
         ScrollType ScrollType = ScrollType::Normal;
         double NowBPM = 0;
         bool NowGoGo = false;
 
         bool AutoPlayLR = false;
-        libarrier::Timer WaitRollTime;
+        gameclock::Timer WaitRollTime;
 
-        libarrier::Timer RollViewEndTimer;
+        gameclock::Timer RollViewEndTimer;
         double RollViewEndTime = 0.75;
 
         size_t AllBarlineCount = 0;
@@ -762,7 +762,7 @@
 
     PlayData Chart;
 
-    libarrier::Timer MiniTaikoFlash[16];
+    gameclock::Timer MiniTaikoFlash[16];
     double MiniTaikoFlashTime = 160;
 
     int RefreshRate = 60;
@@ -800,7 +800,7 @@
 
     struct TrainingData {
 
-        libarrier::Timer BarlineMoveTimer;
+        gameclock::Timer BarlineMoveTimer;
         double BarlineMoveTime = 0.05;
         double Offset = 0;
         double MemNowTime = 0;
@@ -920,7 +920,7 @@
         double SongPosition = 0;
         int Selection = 0;
         std::chrono::steady_clock::time_point StartedAt{};
-        std::vector<libarrier::Timer*> Timers;
+        std::vector<gameclock::Timer*> Timers;
     } PlayingPause;
     std::chrono::steady_clock::time_point PlayingPauseNextAllowed{};
     bool EnterPlayingPause();

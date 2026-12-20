@@ -192,7 +192,7 @@ namespace gfx {
     float Movie::Height() const { return (float)P->SrcH; }
     const Texture& Movie::Frame() const { return P->Tex; }
 
-    void Movie::Sync(double targetMs, bool running) {
+    void Movie::Sync(double targetMs, bool running, bool exact) {
         if (!IsOpen()) { return; }
         P->WantMs = targetMs;
         if (!running || targetMs < 0) {
@@ -202,10 +202,16 @@ namespace gfx {
         // 始まっていない・大きく戻った・先へ飛んだ時は、その位置から読み直す
         const double latestMs = P->LatestMs.load();
         const bool behind = latestMs >= 0 && targetMs + 200.0 < latestMs;
-        const bool ahead = P->Running && latestMs >= 0 && targetMs > latestMs + 1500.0 && !P->End;
+        const bool ahead = !exact && P->Running && latestMs >= 0 && targetMs > latestMs + 1500.0 && !P->End;
         if (!P->Running || behind || ahead) {
             P->StartAt(targetMs);
             P->Running = true;
+        }
+        if (exact) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!P->End && (P->LatestMs < 0 || P->LatestMs + 1000.0 / P->Fps <= targetMs) && std::chrono::steady_clock::now() < limit) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
         bool fresh = false;
         {

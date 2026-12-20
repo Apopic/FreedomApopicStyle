@@ -3,7 +3,7 @@
 
 double Game::ChartNowTime(uint64_t elapsed, bool FrameCounter, double fastdrawrate, double extendrate) const {
     double ret = 0;
-    if (FrameCounter) {
+    if (FrameCounter && !gameclock::IsManual()) {      // 動画に書き出す時は、フレームの時刻が正確に決まっている
         double hz = RefreshRate * extendrate;
         double frame = ((long long)((Chart.NowTime.GetElapsed().Second() * RefreshRate) * hz) + fastdrawrate) / hz;
         ret = (1000.0 * frame) / (double)RefreshRate;
@@ -180,7 +180,7 @@ void Game::UpdateFullComboVoice(std::chrono::steady_clock::time_point now) {
     if(Chart.Judge.empty())return;
     auto& pl=Skin.Base->Playing;
     if (SkinVoice.FullComboPlayed) {
-        if (!pl.SE.FullComboVoice.IsPlay() && !SkinVoice.FullComboEndedAt) { SkinVoice.FullComboEndedAt = now; }
+        if (!VoicePlaying(pl.SE.FullComboVoice) && !SkinVoice.FullComboEndedAt) { SkinVoice.FullComboEndedAt = now; }
         return;
     }
     if (!Chart.NowTime.IsRunning()) { return; }
@@ -202,7 +202,7 @@ void Game::UpdateFullComboVoice(std::chrono::steady_clock::time_point now) {
     if (!SkinVoice.FullComboAt) { SkinVoice.FullComboAt = now; }
     if(!SkinVoice.FullComboPlayed && SkinVoice.FullComboAt && std::chrono::duration<double,std::milli>(now-*SkinVoice.FullComboAt).count()>=pl.Config.FullComboVoiceDelay) {
         pl.SE.FullComboVoice.SetVolume(numeric::Cast<float>(Chart.OriginalData.SeVolume*(Config.SEVolume/100.0)));
-        pl.SE.FullComboVoice.Play();SkinVoice.FullComboPlayed=true;
+        PlayPlayingSound(pl.SE.FullComboVoice);SkinVoice.FullComboPlayed=true;
     }
 }
 
@@ -221,10 +221,10 @@ void Game::SkinVoiceUpdate() {
     for (const auto& [at,voice] : Skin.Base->Playing.SE.ComboVoice) {
         if (SkinVoice.LastCombo < at && at <= combo && voice) {
             voice->SetVolume(numeric::Cast<float>(Chart.OriginalData.SeVolume*(Config.SEVolume/100.0)));
-            voice->Play();
+            PlayPlayingSound(*voice);
         }
     }
-    UpdateFullComboVoice(std::chrono::steady_clock::now());
+    UpdateFullComboVoice(gameclock::Now());
     SkinVoice.LastCombo = combo;
 }
 
@@ -240,10 +240,14 @@ float Game::DrawKeyMap() {
     const auto keys=keymapview::Layout({Config.KaInputLeft,Config.DonInputLeft,Config.DonInputRight,Config.KaInputRight},
         float(Skin.Info.Resolution.X),box.Size.Width,box.Size.Height,Skin.Base->Playing.Config.KeyMapDistance,box.Pos.X,box.Pos.Y);
     const auto& font=ConfigSmallFont();
-    const bool acceptsInput=!Config.AutoPlay&&GetForegroundWindow()==((HWND)sys::NativeWindow());
+    const bool acceptsInput=!Replay.Playing&&!Config.AutoPlay&&GetForegroundWindow()==((HWND)sys::NativeWindow());
     for(const auto& key:keys){
         top=std::min(top,key.Y-box.Size.Height*.5f);
-        const bool pressed=acceptsInput&&(GetAsyncKeyState(key.Code)&0x8000)!=0;
+        bool pressed=acceptsInput&&(GetAsyncKeyState(key.Code)&0x8000)!=0;
+        if(Replay.Playing) {     // どのキーだったかは残していないので、そのレーンの最初のキーを光らせる
+            const std::vector<int>* lanes[]={&Config.DonInputLeft,&Config.KaInputLeft,&Config.DonInputRight,&Config.KaInputRight};
+            for(int lane=0;lane<4;++lane)if(!lanes[lane]->empty()&&lanes[lane]->front()==key.Code&&MiniTaikoFlash[lane].IsRunning()&&MiniTaikoFlash[lane].GetElapsed().Second()<0.08)pressed=true;
+        }
         box.Draw({key.X-box.Pos.X,key.Y-box.Pos.Y},pressed&&box.Handles.size()>1?1:0);
         const auto color=pressed?gfx::Rgb(255, 240, 120):gfx::Rgb(255,255,255);
         const auto names=Config.GetKeyName({key.Code});
@@ -332,6 +336,7 @@ void Game::PlayingInit() {
     SkinVoiceReset();
     Chart.PrepareJudgementWindow();
     BeginPlayStats();
+    ReplayRecordInit();
 #ifndef __ANDROID__
     RecorderStart();
 #endif
@@ -363,14 +368,15 @@ void Game::PlayingInit() {
 
 void Game::PlayingEnd() {
 #ifndef __ANDROID__
-    if (Recorder.Active && Recorder.SongStarted) { Recorder.SongUntil = RecorderSeconds(); }
-    if (NowScene != Scene::Result) { RecorderStop(); }
+    if (Recorder.Active && Recorder.SongStarted) { Recorder.Songs.back().Until = RecorderSeconds(); }
 #endif
     Chart.SongData.Delete();
     Chart.Movie.Delete();
     if (NowScene == Scene::Result) {
         FinishPlayStats();
+        ReplayRecordSave();
     }
+    else if (NowScene != Scene::Loading) { ReplayEnd(); }
     PlayingPause = {};
 }
 
@@ -385,12 +391,12 @@ const GraphData& Game::PlayingPauseButton(int index) const {
 }
 
 bool Game::EnterPlayingPause() {
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = gameclock::Now();
     if (!Config.PauseDisplay || IsMulti || PlayingPause.Active || NowScene != Scene::Playing || now < PlayingPauseNextAllowed) { return false; }
     PlayingPause = {};
     PlayingPause.Active = true;
     PlayingPause.StartedAt = now;
-    auto stop = [&](libarrier::Timer& timer) {
+    auto stop = [&](gameclock::Timer& timer) {
         if (timer.IsRunning()) { PlayingPause.Timers.push_back(&timer); timer.Stop(); }
     };
     stop(Chart.NowTime); stop(Chart.BranchAnimationTimer); stop(Chart.WaitRollTime); stop(Chart.RollViewEndTimer);
@@ -406,7 +412,7 @@ bool Game::EnterPlayingPause() {
 
 void Game::ResumePlayingPause() {
     if (!PlayingPause.Active) { return; }
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = gameclock::Now();
     const auto duration = now - PlayingPause.StartedAt;
     for (auto* timer : PlayingPause.Timers) { timer->Start(); }
     if (PlayingPause.SongWasPlaying) {
@@ -416,7 +422,6 @@ void Game::ResumePlayingPause() {
     if (SkinVoice.FullComboAt) { *SkinVoice.FullComboAt += duration; }
     if (SkinVoice.FullComboEndedAt) { *SkinVoice.FullComboEndedAt += duration; }
 #ifndef __ANDROID__
-    if (Recorder.Active) { Recorder.StartedAt += duration; }
     LastHitTick = RawKeyboard::Now();
 #endif
     PlayingPause = {};
@@ -436,7 +441,7 @@ void Game::BeginPlayingBlackout(PlayingBlackoutKind kind) {
     if (kind == PlayingBlackoutKind::None || PlayingBlackout.Kind != PlayingBlackoutKind::None || NowScene != Scene::Playing) { return; }
     PlayingBlackout = {};
     PlayingBlackout.Kind = kind;
-    PlayingBlackout.StartedAt = std::chrono::steady_clock::now();
+    PlayingBlackout.StartedAt = gameclock::Now();
     if (Chart.NowTime.IsRunning()) { Chart.NowTime.Stop(); }
     Chart.SongData.Stop();
 }
@@ -444,14 +449,13 @@ void Game::BeginPlayingBlackout(PlayingBlackoutKind kind) {
 bool Game::UpdatePlayingBlackout() {
     if (PlayingBlackout.Kind == PlayingBlackoutKind::None) { return false; }
     // A completely black frame must actually be drawn before loading begins.
-    if (!PlayingBlackout.FullBlackAt || std::chrono::steady_clock::now() - *PlayingBlackout.FullBlackAt < std::chrono::milliseconds(100)) { return true; }
+    if (!PlayingBlackout.FullBlackAt || gameclock::Now() - *PlayingBlackout.FullBlackAt < std::chrono::milliseconds(100)) { return true; }
     const auto kind = PlayingBlackout.Kind;
     PlayingBlackout.Kind = PlayingBlackoutKind::None;
     PlayingBlackout.HideLoading = true;
     PlayingPause = {};
     PlayingPauseNextAllowed = {};
     if (kind == PlayingBlackoutKind::Retry) {
-        RecorderAbort();
         Training.Init();
         Dan.Reset();
         Chart.Init(true);
@@ -463,11 +467,11 @@ bool Game::UpdatePlayingBlackout() {
 
 void Game::DrawPlayingBlackout() {
     if (PlayingBlackout.Kind == PlayingBlackoutKind::None) { return; }
-    const float opacity = std::clamp(std::chrono::duration<float>(std::chrono::steady_clock::now() - PlayingBlackout.StartedAt).count() / 0.25f, 0.0f, 1.0f);
+    const float opacity = std::clamp(std::chrono::duration<float>(gameclock::Now() - PlayingBlackout.StartedAt).count() / 0.25f, 0.0f, 1.0f);
     gfx::SetBlend(gfx::Blend::Alpha, (int)(opacity * 255));
     gfx::Box((float)(0), (float)(0), (float)(Skin.Info.Resolution.X), (float)(Skin.Info.Resolution.Y), gfx::Rgb(0, 0, 0), true);
     gfx::SetBlend(gfx::Blend::None);
-    if (opacity >= 1 && !PlayingBlackout.FullBlackAt) { PlayingBlackout.FullBlackAt = std::chrono::steady_clock::now(); }
+    if (opacity >= 1 && !PlayingBlackout.FullBlackAt) { PlayingBlackout.FullBlackAt = gameclock::Now(); }
 }
 
 void Game::PlayingPauseAction(int action) {
@@ -476,7 +480,6 @@ void Game::PlayingPauseAction(int action) {
     Skin.Base->SongSelect.SE.Don.Play();
     if (action == 0) { ResumePlayingPause(); return; }
     if (action == 1) { BeginPlayingBlackout(PlayingBlackoutKind::Retry); return; }
-    RecorderAbort();
     PlayingPause = {};
     PlayingPauseNextAllowed = {};
     Training.Init();
@@ -535,7 +538,7 @@ bool Game::PlayingPauseProc() {
 void Game::PlayingPauseDraw() {
     if (!PlayingPause.Active || IsMulti) { return; }
     auto& images = Skin.Base->Playing.Image;
-    const float opacity = std::clamp(std::chrono::duration<float>(std::chrono::steady_clock::now() - PlayingPause.StartedAt).count() / 0.18f, 0.0f, 1.0f);
+    const float opacity = std::clamp(std::chrono::duration<float>(gameclock::Now() - PlayingPause.StartedAt).count() / 0.18f, 0.0f, 1.0f);
     gfx::SetBlend(gfx::Blend::Alpha, (int)(opacity * 255));
     images.PauseShade.Draw({});
     images.PausePanel.Draw({});
@@ -556,7 +559,7 @@ void Game::PlayingDraw() {
     if (Chart.Movie.IsLoaded()) {
         // 譜面の進行に再生位置を合わせる (一時停止・巻き戻し・ずれは Sync がシークで補正する)
         // MOVIEOFFSET は従来通り譜面の時刻 (0 = 演奏開始) を基準に、正なら遅らせて負なら先に進める
-        Chart.Movie.Sync(NowTime - Chart.OriginalData.MovieOffset * 1000.0, Chart.NowTime.IsRunning());
+        Chart.Movie.Sync(NowTime - Chart.OriginalData.MovieOffset * 1000.0, Chart.NowTime.IsRunning(), Exporting());
 
         if (Config.BGBrightness > 0) {
             Chart.Movie.Draw(0.0f, 0.0f, (float)Skin.Info.Resolution.X, (float)Skin.Info.Resolution.Y);
@@ -1421,7 +1424,7 @@ void Game::JiroBranchUpdate(double now) {
     }
     const int target = Chart.JiroLaneOf(Chart.JiroNext) + 1;
     if (Chart.JiroShown != target) {
-        const auto wall = std::chrono::steady_clock::now();
+        const auto wall = gameclock::Now();
         const int dir = target > Chart.JiroShown ? 1 : -1;
         if (!Chart.JiroAnimating) {
             Chart.JiroAnimating = true;
@@ -1501,7 +1504,7 @@ void Game::BranchChange(const BranchData& branchdata) {
 
 void Game::PlayingProc() {
     if (UpdatePlayingBlackout()) { return; }
-    if (PlayingPauseProc()) { return; }
+    if (!Exporting() && PlayingPauseProc()) { return; }
     if (Config.AutoPlay) { Chart.AutoUsed = true; }
 
     // オンライン: サーバーが決めた時刻 (往復遅延を補正済み) になったら全員同時に開始する
@@ -1513,7 +1516,9 @@ void Game::PlayingProc() {
 #endif
     }
 
-    const double NowTime = ChartNowTime(1000) + Training.Offset;
+    // リプレイは、記録した時の判定と同じ時刻で判定する (曲の開始だけは今の時刻に合わせる)
+    const double ClockTime = ChartNowTime(1000) + Training.Offset;
+    const double NowTime = Replay.Step ? *Replay.Step : ClockTime;
     Chart.UpdateScanStart(NowTime, Config.JudgeBad);
 #ifndef __ANDROID__
     const int64_t NowTick = RawKeyboard::Now();
@@ -1521,19 +1526,15 @@ void Game::PlayingProc() {
 #endif
 
     if (Chart.NowTime.IsRunning()) {
-        if (Chart.SongBlankTime < NowTime && Chart.SongBlankTime + 128 > NowTime && !Chart.SongData.IsPlay()) {
+        if (Chart.SongBlankTime < ClockTime && Chart.SongBlankTime + 128 > ClockTime && !SongPlaying()) {
             if (Training.BarlineIndex < Chart.AllBarlineCount) {
                 // 開始タイミングを検出したフレームまでの遅れ (最大 1 フレーム程度) だけ先から再生し、譜面と音を揃える
-                Chart.SongData.SetCurrent(NowTime - Chart.SongBlankTime);
-                Chart.SongData.Play(false);
-#ifndef __ANDROID__
-                RecorderNoteSong(NowTime - Chart.SongBlankTime);
-#endif
+                PlaySongFrom(ClockTime - Chart.SongBlankTime);
             }
         }
-        else if (Chart.SongBlankTime + 5000 < NowTime && !Chart.SongData.IsPlay()) {
+        else if (Chart.SongBlankTime + 5000 < NowTime && !SongPlaying()) {
             if (!Calib.Active && (!Config.TrainingMode || Dan.Active)
-                && WaitForFullComboVoice(std::chrono::steady_clock::now())) { return; }
+                && WaitForFullComboVoice(gameclock::Now())) { return; }
             if (Dan.Active) {
                 // 曲の終わり: この曲の個別条件 (最終曲なら全体条件も) を確定し、次の曲かリザルトへ
                 UpdateDanExams(true);
@@ -1546,7 +1547,6 @@ void Game::PlayingProc() {
                 return;
             }
             if (!IsMulti && Config.TrainingMode) {
-                RecorderAbort();
                 NowScene = Scene::Loading;
                 return;
             }
@@ -1605,7 +1605,7 @@ void Game::PlayingProc() {
                 // 小節移動のキー (PageUp: 先へ / PageDown: 前へ) を押し続けると、太鼓さん次郎のようにだんだん速く進む。
                 // 押してから 0.4 秒後に 6 小節/秒で動き始め、1 秒ごとに 14 小節/秒ずつ速くする (最大 60 小節/秒)
                 {
-                    const auto now = std::chrono::steady_clock::now();
+                    const auto now = gameclock::Now();
                     const int dir = __gotkeyboardinput[VK_PRIOR] ? 1 : __gotkeyboardinput[VK_NEXT] ? -1 : 0;
                     if (dir != Training.HoldDir) {
                         Training.HoldDir = dir;
@@ -1769,7 +1769,6 @@ void Game::PlayingProc() {
         }
 
         auto BackInputProc = [&] {
-            RecorderAbort();        // 選曲画面への途中退出: 録画は保存しない
             Training.Init();
             Dan.Reset();
 			Chart.Init(true);
@@ -1777,12 +1776,11 @@ void Game::PlayingProc() {
             };
         auto ReLoadInputProc = [&] {
             if (Chart.IsDanMode()) { return; }
-            RecorderAbort();        // 譜面のリロード: 録画は保存しない
             NowScene = Scene::Loading;
             };
 
 #ifndef __ANDROID__
-        if (!Config.PauseDisplay) {
+        if (!Config.PauseDisplay && !Exporting()) {
             Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, BackInputProc);
             Input::GetInstance().HitKeyProcess(VK_TAB, KeyState::Down, ReLoadInputProc);
         }
@@ -1924,7 +1922,9 @@ void Game::PlayingProc() {
     }
 
     // lane は HitType の DonLeft/KaLeft/DonRight/KaRight (= MiniTaikoFlash の添字)
-    auto HitLane = [&](int lane, double hittime) {
+    // late: この処理の見逃しの判定より後に判定した打撃
+    auto HitLane = [&](int lane, double hittime, bool late = false) {
+        ReplayRecordHit(NowTime, hittime, lane, late);
         const bool don = (lane % 2) == 0;
         Chart.Judge[0].HitJudge = JudgeType::None;
         Chart.Judge[0].NoteType = '\0';
@@ -1934,10 +1934,27 @@ void Game::PlayingProc() {
         PlayHitSe(don ? 0 : 1,emphasizeHit);
         HitAction((HitType)lane);
         };
+    // リプレイの、この処理で判定する打撃
+    auto ReplayHitLanes = [&](bool late) {
+        const auto* hits = ReplayHits();
+        if (!hits || !Chart.NowTime.IsRunning()) { return; }
+        for (; Replay.Next < hits->size(); ++Replay.Next) {
+            const auto& hit = (*hits)[Replay.Next];
+            if (hit.Proc > NowTime || (!late && (hit.Lane & replay::LateFlag) != 0)) { break; }
+#ifndef __ANDROID__
+            Recorder.Shift = (hit.At - ClockTime) / (Chart.SongSpeed * 1000.0);     // 動画の音は叩いた時刻に置く
+#endif
+            HitLane(hit.Lane & 3, hit.At);
+        }
+#ifndef __ANDROID__
+        Recorder.Shift = 0;
+#endif
+    };
+    ReplayHitLanes(false);
 
 #ifndef __ANDROID__
     // 見逃し判定より先に、押した瞬間の時刻で判定する (描画待ちで遅れた分だけ判定が遅れない)
-    if (RawKeyboard::GetInstance().IsActive() && Chart.NowTime.IsRunning() && !Config.AutoPlay && !SkipKeyEvents) {
+    if (RawKeyboard::GetInstance().IsActive() && Chart.NowTime.IsRunning() && !Config.AutoPlay && !SkipKeyEvents && !Replay.Playing) {
         const std::vector<int>* lanes[4] = { &Config.DonInputLeft, &Config.KaInputLeft, &Config.DonInputRight, &Config.KaInputRight };
         for (const auto& e : KeyEvents) {
             if (!e.Down) { continue; }
@@ -2128,6 +2145,7 @@ void Game::PlayingProc() {
                 Chart.WaitRollTime.Reset();
             }
         }
+        else if (Replay.Playing) { ReplayHitLanes(true); }
         else {
 #ifndef __ANDROID__
             // Raw Input 有効時は判定済みなので、メニュー用のキー状態だけ更新する
@@ -2136,18 +2154,19 @@ void Game::PlayingProc() {
             auto LegacyHit = [&](int lane) {
                 if (raw) { return; }
                 LegacyHitTick = RawKeyboard::Now();
-                HitLane(lane, NowTime);
+                HitLane(lane, NowTime, true);
             };
             Input::GetInstance().HitKeyesProcess(Config.DonInputLeft, KeyState::Down, [&] { LegacyHit((int)HitType::DonLeft); });
             Input::GetInstance().HitKeyesProcess(Config.KaInputLeft, KeyState::Down, [&] { LegacyHit((int)HitType::KaLeft); });
             Input::GetInstance().HitKeyesProcess(Config.DonInputRight, KeyState::Down, [&] { LegacyHit((int)HitType::DonRight); });
             Input::GetInstance().HitKeyesProcess(Config.KaInputRight, KeyState::Down, [&] { LegacyHit((int)HitType::KaRight); });
 #else
-            Touch.Process(TouchType::LeftDon, [&] { HitLane((int)HitType::DonLeft, NowTime); });
-            Touch.Process(TouchType::LeftKa, [&] { HitLane((int)HitType::KaLeft, NowTime); });
-            Touch.Process(TouchType::RightDon, [&] { HitLane((int)HitType::DonRight, NowTime); });
-            Touch.Process(TouchType::RightKa, [&] { HitLane((int)HitType::KaRight, NowTime); });
+            Touch.Process(TouchType::LeftDon, [&] { HitLane((int)HitType::DonLeft, NowTime, true); });
+            Touch.Process(TouchType::LeftKa, [&] { HitLane((int)HitType::KaLeft, NowTime, true); });
+            Touch.Process(TouchType::RightDon, [&] { HitLane((int)HitType::DonRight, NowTime, true); });
+            Touch.Process(TouchType::RightKa, [&] { HitLane((int)HitType::KaRight, NowTime, true); });
 #endif
         }
     }
+    if (Chart.NowTime.IsRunning()) { Replay.LastProc = NowTime; }
 }

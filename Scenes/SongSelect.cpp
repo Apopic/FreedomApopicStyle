@@ -436,7 +436,9 @@ void Game::SongSelectProc() {
         FilterPanelProc();
         return;
     }
+    if (Replay.Open) { ReplayPanelProc(); return; }
     const PointerState pointer = ReadPointer();
+    if (pointer.LeftPressed && ReplayOpenButtonShown() && ReplayOpenButton().Contains(pointer.X, pointer.Y)) { ReplayPanelOpen(ReplaySelectedChart()); return; }
 
     auto BackInputProc = [&] {
         if (IsCourseSelect) {
@@ -656,6 +658,7 @@ void Game::SongSelectProc() {
                 Skin.Base->SongSelect.SE.Ka.Play();
                 CycleSongSort();
                 });
+            if (!IsMulti) { Input::GetInstance().HitKeyProcess(VK_F9, KeyState::Down, [&] { ReplayPanelOpen(ReplaySelectedChart()); }); }
             Input::GetInstance().HitKeyProcess(VK_F7, KeyState::Down, [&] {
                 // 選んでいる譜面を譜面制作モードで開く
                 if (IsMulti || BoxDatas.empty() || BoxDatas[BoxDataIndex]->IsGenre()) { return; }

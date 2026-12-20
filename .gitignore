@@ -24,6 +24,7 @@ config.json
 favorites.json
 recent.json
 /crash/
+/replays/
 scoredata.json
 chartcache.bin
 MultiServer.ini

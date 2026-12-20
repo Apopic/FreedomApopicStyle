@@ -666,7 +666,7 @@ void Game::DrawSearchStatus(const FontData& font) {
     if (!FilterUI.Open) {
         // 画面下の操作方法 (画面幅で折り返し、背景を付けて読みやすくする)
 #ifndef __ANDROID__
-        const auto lines = WrapText("Space: 絞り込み・並べ替え  F8: 並べ替え  F5: お気に入り  F6: お気に入りのみ表示  F7: 譜面制作で開く", sfont.Handle, resx - 32);
+        const auto lines = WrapText("Space: 絞り込み・並べ替え  F8: 並べ替え  F5: お気に入り  F6: お気に入りのみ表示  F7: 譜面制作で開く  F9: リプレイ", sfont.Handle, resx - 32);
 #else
         const auto lines = WrapText("タップ: 選ぶ  選んでいる曲をタップ: 決定  上下にドラッグ: 移動  検索ボタン: 絞り込み", sfont.Handle, resx - 32);
 #endif

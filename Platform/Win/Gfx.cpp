@@ -103,7 +103,7 @@ namespace gfx {
             std::deque<Garbage> Trash;
             ComPtr<ID3D12Resource> Readback;
             size_t ReadbackSize = 0;
-            // 待たない読み出し (録画) の読み出し用バッファ。GPU が終わったものから古い順に受け取る
+            // 待たない読み出し (動画への書き出し) の読み出し用バッファ。GPU が終わったものから古い順に受け取る
             struct ReadSlot { ComPtr<ID3D12Resource> Res; size_t Size = 0, Pitch = 0; uint64_t Fence = 0, Order = 0; int W = 0, H = 0; bool Pending = false; };
             std::vector<ReadSlot> ReadSlots;
             uint64_t ReadOrder = 0;
@@ -744,12 +744,12 @@ float4 PS(PSIn i) : SV_Target {
         }
         return S.FramePermit || !S.Waitable || IsIconic(S.Hwnd);
     }
-    void Present(bool cooperative) {
+    static void EndFrame(bool present, bool cooperative) {
         Begin();
         if (!S.Recording) { return; }
         Flush();
         ResizeIfNeeded();
-        const bool show = S.Back[0] && S.BackW > 0 && S.BackH > 0 && !IsIconic(S.Hwnd);
+        const bool show = present && S.Back[0] && S.BackW > 0 && S.BackH > 0 && !IsIconic(S.Hwnd);
         if (show && S.Canvas) {
             // 画面用テクスチャをバックバッファに縦横比を保って拡大して写す (余白は黒)
             const UINT bi = S.Swap->GetCurrentBackBufferIndex();
@@ -802,8 +802,10 @@ float4 PS(PSIn i) : SV_Target {
             S.FramePermit = false;
             if (!cooperative) { S.FramePermit = WaitForSingleObjectEx(S.Waitable, 100, FALSE) == WAIT_OBJECT_0; }
         }
-        else if (!show) { Sleep(8); }
+        else if (present && !show) { Sleep(8); }
     }
+    void Present(bool cooperative) { EndFrame(true, cooperative); }
+    void Submit() { EndFrame(false, true); }
 
     void SetClip(int left, int top, int right, int bottom) {
         const D3D12_RECT r{ left, top, std::max(right, left), std::max(bottom, top) };

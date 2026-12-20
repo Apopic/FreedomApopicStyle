@@ -133,6 +133,7 @@
     <ClCompile Include="Scenes\ConfigMenu.cpp" />
     <ClCompile Include="Scenes\Editor.cpp" />
     <ClCompile Include="System\Recorder.cpp" />
+    <ClCompile Include="System\Replay.cpp" />
     <ClCompile Include="System\SongFilter.cpp" />
     <ClCompile Include="System\CoreLoop.cpp" />
   </ItemGroup>
@@ -186,6 +187,7 @@
     <ClInclude Include="Scenes\ConfigMenu.hpp" />
     <ClInclude Include="Scenes\Editor.hpp" />
     <ClInclude Include="System\Recorder.hpp" />
+    <ClInclude Include="System\Replay.hpp" />
     <ClInclude Include="System\SongFilter.hpp" />
     <ClInclude Include="System\CoreLoop.hpp" />
     <ClInclude Include="Library\UpdateRate.hpp" />

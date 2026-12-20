@@ -136,6 +136,13 @@ void Game::LoadingProc() {
     const bool OnlineGuest = IsMulti && !IsHost();
     const bool DanContinue = Dan.Active;
 
+    if (!DanContinue) {
+        ReplayBegin();
+        Replay.Seed = Replay.Playing ? Replay.Source.Info.Seed : (uint32_t)std::random_device{}();
+    }
+    // 音符の色の入れ替え (RandomRate)。リプレイで同じ並びになるよう、種を残しておく
+    std::mt19937 noteRandom(Replay.Seed + (DanContinue ? (uint32_t)Dan.SongIndex : 0u));
+
     if (DanContinue) {
         textptr = Dan.Text;
         LoadData = Dan.Course;
@@ -148,6 +155,10 @@ void Game::LoadingProc() {
         textptr->LoadFromMemory(Editor.TestText);
         loaded = LoadData.Load(chartpath, textptr.get(), true, &Skin);
         Online.SongSpeed = Config.SongSpeed;
+    }
+    else if (Replay.Playing) {
+        chartpath = GetExecutablePath() / U8ToPath(Replay.Source.Info.Chart);
+        loaded = textptr->Load(chartpath) && LoadData.Load(chartpath, textptr.get(), true, &Skin);
     }
     else if (!OnlineGuest) {
         chartpath = BoxDatas[BoxDataIndex]->GetChart()->ChartPath;
@@ -179,6 +190,7 @@ void Game::LoadingProc() {
             Online.Song->Wipe();
         }
         Dan.Reset();
+        ReplayEnd();
         NowScene = PrevScene;
         return;
     }
@@ -191,6 +203,7 @@ void Game::LoadingProc() {
 #else
             ShowToast("段位譜面に #NEXTSONG がありません。");
 #endif
+            ReplayEnd();
             NowScene = PrevScene;
             return;
         }
@@ -208,15 +221,19 @@ void Game::LoadingProc() {
         }
     }
     const TextLines& text = *textptr;
+    if (!DanContinue) {
+        Replay.ChartHash = replay::Hash(text.data);
+        Replay.ChartChanged = Replay.Playing && Replay.ChartHash != Replay.Source.Info.ChartHash;
+    }
     // BM/HB譜面はプレイ前に一時的な互換モードを確認する。
     const bool hbScroll = RequiresJiroTiming(text.lines);
     // 譜面制作のテストプレイは、編集画面の「次郎形式再生」で決めた形式で遊ぶ (聞かない)
-    if (hbScroll && !Config.JiroChartMode && !Editor.Testing && AskTemporaryJiroMode()) {
+    if (hbScroll && !Config.JiroChartMode && !Editor.Testing && !Replay.Playing && AskTemporaryJiroMode()) {
         if (!Config.JiroChartModeSaved) { Config.JiroChartModeSaved = Config.JiroChartMode; }
         Config.JiroChartMode = true;
     }
     // osu の絶対時刻を、次郎の小節ごとの整数切り捨てで累積してずらさない。
-    if (!hbScroll && osutaiko::IsConverted(text.lines) && Config.JiroChartMode) {
+    if (!hbScroll && !Replay.Playing && osutaiko::IsConverted(text.lines) && Config.JiroChartMode) {
         if (!Config.JiroChartModeSaved) { Config.JiroChartModeSaved = Config.JiroChartMode; }
         Config.JiroChartMode = false;
     }
@@ -373,6 +390,7 @@ void Game::LoadingProc() {
         if (Dan.SongIndex >= LoadData.DanSongs.size()) {
             Dan.Reset();
             Chart.Init(true);
+            ReplayEnd();
             NowScene = PrevScene;
             return;
         }
@@ -603,6 +621,7 @@ void Game::LoadingProc() {
             std::string text(strtrim(lines[i]));
             if (text.size() > 80) { text = text.substr(0, 80) + "…"; }
             ShowErrorDialog(std::to_string(i + 1) + " 行目の記述が不正です。\n" + text + "\n原因: " + DescribeException(e));
+            ReplayEnd();
             NowScene = PrevScene;
             return;
         }
@@ -787,7 +806,7 @@ RollType = '\0'
                 if (MainData.NoteType == '0') {
                     MainData.HitFlag = true;
                 }
-                if (sys::Rand(99) < Config.RandomRate) {
+                if ((int)(noteRandom() % 100) < Config.RandomRate) {
                     switch (MainData.NoteType) {
                     case '1':
                         MainData.NoteType = '2';
@@ -990,6 +1009,7 @@ RollType = '\0'
             if (note.AbsTime < Training.Offset) { note.HitFlag = true; }   // それより前の音符は見逃しにしない
         }
     }
+    if (Replay.Playing && Replay.Export) { gameclock::Set(gameclock::Now()); }     // 動画に書き出す準備 (RecorderStart) の間、譜面を進めない
     if (!Config.TrainingMode || Chart.IsDanMode()) {
         Chart.NowTime.Start();
         if (Editor.Testing && Training.Offset > Chart.SongBlankTime) {
@@ -1002,7 +1022,7 @@ RollType = '\0'
 #endif
 
     // 最近遊んだ順に使う (自動演奏・テストプレイ・配布された譜面は数えない)
-    if (!OnlineGuest && !Editor.Testing && !Config.AutoPlay) { RecordLastPlayed(Chart.OriginalData.ChartPath); }
+    if (!OnlineGuest && !Editor.Testing && !Config.AutoPlay && !Replay.Playing) { RecordLastPlayed(Chart.OriginalData.ChartPath); }
 
     NowScene = Scene::Playing;
 }

@@ -120,7 +120,9 @@ void Game::DanSelectProc() {
         FilterPanelProc();
         return;
     }
+    if (Replay.Open) { ReplayPanelProc(); return; }
     const PointerState pointer = ReadPointer();
+    if (pointer.LeftPressed && ReplayOpenButtonShown() && ReplayOpenButton().Contains(pointer.X, pointer.Y)) { ReplayPanelOpen(ReplaySelectedChart()); return; }
 
     auto BackInputProc = [&] {
         NowScene = Scene::ModeSelect;
@@ -242,6 +244,7 @@ void Game::DanSelectProc() {
                 Skin.Base->DanSelect.SE.Ka.Play();
                 CycleSongSort();
                 });
+            if (!IsMulti) { Input::GetInstance().HitKeyProcess(VK_F9, KeyState::Down, [&] { ReplayPanelOpen(ReplaySelectedChart()); }); }
             Input::GetInstance().HitKeyProcess(VK_F7, KeyState::Down, [&] {
                 // 選んでいる譜面を譜面制作モードで開く
                 if (IsMulti || BoxDatas.empty() || BoxDatas[BoxDataIndex]->IsGenre()) { return; }

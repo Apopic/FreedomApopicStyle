@@ -5,6 +5,7 @@
 
     int ResultIndex = 0;
     int CrownIndex = 0;
+    static int ResultCrown(const JudgeData& judge);     // 0 なし 1 クリア 2 合格 3 フルコンボ 4 全良
 
     json ScoreCache;
     bool IsScoreCacheLoaded = false;

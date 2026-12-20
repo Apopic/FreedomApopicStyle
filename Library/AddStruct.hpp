@@ -65,7 +65,7 @@ void from_json(const json& data, Color4<T>& v);
 
 #define JSONPARSE(name) if (data.find(#name) != data.end()) name = data[#name]
 
-// mp3 のエンコーダーの遅延・詰め物を除いた波形 (録画の合成・譜面制作の波形表示で使う)
+// mp3 のエンコーダーの遅延・詰め物を除いた波形 (動画の音・譜面制作の波形表示で使う)
 inline std::shared_ptr<snd::Pcm> LoadAlignedPcm(const std::string& path) {
     const auto info = mp3timing::Read(path);
     auto pcm = snd::Decode(path);
@@ -273,7 +273,7 @@ struct SoundData {
         const int rate = snd::OriginalFrequency(Handle);
         StartMilliseconds = rate > 0 ? Timing.Head(snd::TotalFrames(Handle), rate) * 1000.0 / rate : 0;
     }
-    std::string FilePath;       // 読み込んだファイル (録画の音声を譜面から作る時に使う)
+    std::string FilePath;       // 読み込んだファイル (動画の音を作る時に使う)
 
     void Load(const std::string& filepath, int buffernum = 1) {
         const auto timing = mp3timing::Read(filepath);
@@ -382,8 +382,9 @@ struct MovieData {
 
     // TargetMs: 今表示すべき動画上の位置 (ミリ秒)。負なら開始前
     // Running : 譜面が進行中か (止まっている間は動画も一時停止する)
-    void Sync(double TargetMs, bool Running) {
-        m_Movie->Sync(TargetMs, Running);
+    // Exact   : そのフレームが届くまで待つ (動画に書き出す時)
+    void Sync(double TargetMs, bool Running, bool Exact = false) {
+        m_Movie->Sync(TargetMs, Running, Exact);
     }
 
     // アスペクト比を保ったまま、指定範囲の中央に収めて描画する

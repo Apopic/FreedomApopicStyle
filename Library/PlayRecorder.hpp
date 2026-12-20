@@ -1,18 +1,13 @@
 ﻿#pragma once
-// プレイの録画 (動画ファイルへの書き出し)。
-//
-// 軽さのための作り:
-//   ・映像: DxLib の Direct3D 11 のバックバッファを GPU 上でステージングテクスチャへコピーし、1 つ前にコピーしたものを読む
-//     (コピーの完了を待たないので描画が止まらない)。決めたフレームレート (既定 60fps) の時だけコピーする
-//   ・エンコード: 読んだ画素を別スレッドで ffmpeg (別プロセス) の標準入力へ流し、H.264 (MP4) にする
-//   ・音声: 譜面から作る (曲の音源と、叩いた時刻に合わせた効果音を混ぜて WAV にする。WASAPI の排他モードでも入る)
-//   ・演奏が終わったら、映像と音声を ffmpeg で 1 つの MP4 にまとめる (別スレッド。映像は再エンコードしない)
+// リプレイの動画への書き出し (ffmpeg とのやりとりと、音の合成。進め方は System/Recorder.cpp)。
+//   ・映像: 1 フレームずつ描いた画素を、別スレッドで ffmpeg (別プロセス) の標準入力へ流して H.264 にする
+//   ・音声: 曲の音源と、叩いた時刻に合わせた効果音を混ぜて WAV にする
+//   ・最後に、映像と音声を ffmpeg で 1 つのファイルにまとめる (MP4 / MKV / MOV は映像を再エンコードしない)
 // ffmpeg.exe はゲームのフォルダか PATH から探す。
 
 #ifndef __ANDROID__
 
 #include <windows.h>
-#include <d3d11.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -29,7 +24,6 @@
 #include <thread>
 #include <vector>
 
-#pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "ole32.lib")
 
 namespace rec {
@@ -90,7 +84,6 @@ namespace rec {
     class VideoWriter {
     public:
         bool Start(const fs::path& ffmpeg, const fs::path& out, int width, int height, int fps, bool bgra, const std::string& codec, int crf) {
-            m_FrameBytes = (size_t)width * height * 4;
             const std::wstring size = std::to_wstring(width) + L"x" + std::to_wstring(height);
             std::vector<std::wstring> args = { ffmpeg.wstring(), L"-y", L"-loglevel", L"error",
                 L"-f", L"rawvideo", L"-pix_fmt", bgra ? L"bgra" : L"rgba", L"-s", size, L"-r", std::to_wstring(fps), L"-i", L"-",
@@ -112,14 +105,14 @@ namespace rec {
             catch (...) { Finish(); throw; }
             return true;
         }
-        // 1 フレーム分の画素 (count 回書く = 取りこぼしたフレームを同じ画で埋める)。詰まっている時は古いものを捨てずに待たない
-        bool Push(std::vector<uint8_t>&& frame, int count) {
+        // 1 フレーム分の画素。エンコードが追いつかない時は空くまで待つ (コマ落ちさせない)
+        void Push(std::vector<uint8_t>&& frame) {
             std::unique_lock lock(m_Mutex);
-            if (m_Queue.size() >= MaxQueue) { ++m_Dropped; return false; }
-            m_Queue.push_back({ std::move(frame), count });
+            m_Room.wait(lock, [&] { return m_Queue.size() < MaxQueue; });
+            m_Queue.push_back(std::move(frame));
             m_Cv.notify_one();
-            return true;
         }
+        bool Broken() const { return m_Broken; }     // ffmpeg が途中で終わった
         // 書き終わるまで待って ffmpeg を終わらせる。成功なら true
         bool Finish() {
             {
@@ -139,7 +132,6 @@ namespace rec {
             }
             return code == 0 && !m_Broken;
         }
-        size_t Dropped() const { return m_Dropped; }
         VideoWriter() = default;
         VideoWriter(const VideoWriter&) = delete;
         VideoWriter& operator=(const VideoWriter&) = delete;
@@ -147,27 +139,21 @@ namespace rec {
 
     private:
         static constexpr size_t MaxQueue = 12;
-        struct Item { std::vector<uint8_t> Data; int Count = 0; };
         void Loop() {
             for (;;) {
-                Item item;
+                std::vector<uint8_t> frame;
                 {
                     std::unique_lock lock(m_Mutex);
                     m_Cv.wait(lock, [&] { return m_Stop || !m_Queue.empty(); });
                     if (m_Queue.empty()) { return; }
-                    item = std::move(m_Queue.front());
+                    frame = std::move(m_Queue.front());
                     m_Queue.pop_front();
+                    m_Room.notify_one();
                 }
-                for (int i = 0; i < item.Count && !m_Broken; ++i) {
-                    size_t done = 0;
-                    while (done < item.Data.size()) {
-                        DWORD written = 0;
-                        if (!WriteFile(m_Pipe, item.Data.data() + done, (DWORD)std::min<size_t>(item.Data.size() - done, 1 << 20), &written, nullptr) || written == 0) {
-                            m_Broken = true;
-                            break;
-                        }
-                        done += written;
-                    }
+                for (size_t done = 0; done < frame.size() && !m_Broken;) {
+                    DWORD written = 0;
+                    if (!WriteFile(m_Pipe, frame.data() + done, (DWORD)std::min<size_t>(frame.size() - done, 1 << 20), &written, nullptr) || written == 0) { m_Broken = true; }
+                    done += written;
                 }
             }
         }
@@ -175,12 +161,10 @@ namespace rec {
         HANDLE m_Pipe = nullptr;
         std::thread m_Thread;
         std::mutex m_Mutex;
-        std::condition_variable m_Cv;
-        std::deque<Item> m_Queue;
+        std::condition_variable m_Cv, m_Room;
+        std::deque<std::vector<uint8_t>> m_Queue;
         bool m_Stop = false;
         std::atomic_bool m_Broken = false;
-        std::atomic<size_t> m_Dropped = 0;
-        size_t m_FrameBytes = 0;
     };
 
     // ---------------------------------------------------------------- 音声: このプロセスの音を WAV に録る
@@ -213,7 +197,7 @@ namespace rec {
         for (const auto& f : Formats) { if (ext == f.Ext) { return f; } }
         return Formats[0];
     }
-    // 録画した映像 (H.264) と音声 (WAV) を指定の形式で書き出す。audio が空なら音声なし
+    // 描いた映像 (H.264) と音声 (WAV) を指定の形式で書き出す。audio が空なら音声なし
     inline bool Export(const fs::path& ffmpeg, const fs::path& video, const fs::path& audio, double audiodelay, const fs::path& out, std::string_view ext) {
         const Format& f = FindFormat(ext);
         const bool hasaudio = !audio.empty() && f.Audio;

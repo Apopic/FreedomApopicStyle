@@ -28,7 +28,7 @@ double Game::HitErrorLimit() const { return std::max(1.0, Config.JudgeOk); }
 void Game::RecordHitError(double error) {
     if (Config.AutoPlay || !std::isfinite(error)) { return; }
     HitStats.Play.push_back((float)error);
-    HitStats.RecentHits.push_back({ (float)error, std::chrono::steady_clock::now() });
+    HitStats.RecentHits.push_back({ (float)error, gameclock::Now() });
     while (HitStats.RecentHits.size() > HitErrorStats::MaxRecent) { HitStats.RecentHits.pop_front(); }
 }
 
@@ -44,7 +44,7 @@ void Game::FinishPlayStats() {
     HitStats.LastPlay = SummarizeHitErrors(HitStats.Play, HitErrorLimit());
     // ずれ = 叩いた時刻 - 音符の時刻 - 判定オフセット なので、打ち消す判定オフセットは 今の値 + 平均。
     // 外れた打撃の多い演奏 (ばらつきが大きい) は癖ではなく叩き損ねなので使わない
-    if (!Config.AutoPlay && !Editor.Testing && !Calib.Active && !IsMulti && HitStats.LastPlay.Count >= 30 && HitStats.LastPlay.StdDev <= 40.0) {
+    if (!Replay.Playing && !Config.AutoPlay && !Editor.Testing && !Calib.Active && !IsMulti && HitStats.LastPlay.Count >= 30 && HitStats.LastPlay.StdDev <= 40.0) {
         AddPersonalOffsetSample(Config.JudgeOffset + HitStats.LastPlay.Mean, HitStats.LastPlay.Count);
     }
 }
@@ -67,7 +67,7 @@ void Game::DrawHitErrorMeter(float cx, float cy, float width, const HitErrorSumm
         return a < Config.JudgeGood ? gfx::Rgb(255, 210, 80) : a < Config.JudgeOk ? gfx::Rgb(255, 255, 255) : gfx::Rgb(120, 170, 255);
     };
     if (recent) {
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = gameclock::Now();
         for (const auto& r : HitStats.RecentHits) {
             const double age = std::chrono::duration<double, std::milli>(now - r.At).count();
             if (age > HitErrorStats::RecentMs) { continue; }

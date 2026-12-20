@@ -28,6 +28,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <random>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -80,6 +81,8 @@
 #include "Library/EditorAutosave.hpp"
 #include "Library/ChartCheck.hpp"
 #include "Library/SongSort.hpp"
+#include "Library/GameClock.hpp"
+#include "Library/Replay.hpp"
 #include "Platform/Crash.hpp"
 #include "Library/TempoEstimate.hpp"
 #include "Library/AudioAlignment.hpp"

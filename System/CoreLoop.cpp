@@ -96,7 +96,7 @@ bool Game::Init() {
 }
 
 void Game::UpdateSceneFade() {
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = gameclock::Now();
     if (Fade.PendingScene) {
         NowScene = MemScene;
         if (Fade.FullBlackAt && now - *Fade.FullBlackAt >= std::chrono::milliseconds(100)) {
@@ -249,7 +249,8 @@ void Game::Draw() {
 
 
 
-    if (Config.ViewDebug) {
+    ReplayDraw();
+    if (Config.ViewDebug && !Exporting()) {
         if (!AverageTimer.IsRunning() || AverageTimer.GetElapsed().Second() >= 0.05) {
             AverageTimer.Start();
             NowFPS = numeric::Cast<uint64_t>(BackFPS);
@@ -397,7 +398,8 @@ void Game::Proc() {
         LoadingProc();
         break;
     case Scene::Playing:
-        PlayingProc();
+        if (Replay.Playing) { ReplayProc(); }
+        else { PlayingProc(); }
         break;
     case Scene::Result:
         ResultProc();
@@ -502,6 +504,9 @@ void Game::Main() {
         if (EndFlag) {
             break;
         }
+#ifndef __ANDROID__
+        if (Recorder.Active) { RecorderStep(); continue; }      // リプレイを動画に書き出している
+#endif
         if (Config.WaitVSync && Config.FastInput) {
             if (GetVSyncWaitLog() && drawflag) {
                 WaitTimer.Start();
@@ -514,9 +519,7 @@ void Game::Main() {
                 gfx::Clear();
                 Draw();
 #ifndef __ANDROID__
-                RecorderCapture();
                 RecorderOverlay();
-                RecorderPromptProc();
 #endif
                 gfx::Present(Config.FastInput);
                 if (PresentCadence.Frame(1000.0 / std::max(RefreshRate, 1))) { fastScale = std::max(0.0, fastScale - 0.25); }
@@ -536,9 +539,7 @@ void Game::Main() {
             gfx::Clear();
             Draw();
 #ifndef __ANDROID__
-            RecorderCapture();
             RecorderOverlay();
-            RecorderPromptProc();
 #endif
             Proc();
             gfx::Present(Config.FastInput);
@@ -558,6 +559,7 @@ void Game::Cleanup() noexcept {
     EndFlag=true;
     const auto attempt=[](auto&& action) noexcept { try { action(); } catch(...) {} };
     attempt([&]{ Fade.FrameGraph = {}; });
+    attempt([&]{ ReplayEnd(); });
     attempt([&]{ OnlineDisconnect(); });
     // Workers must finish while all referenced game state still exists.
     if(Editor.StretchCancel) *Editor.StretchCancel=true;
@@ -568,13 +570,7 @@ void Game::Cleanup() noexcept {
     attempt([&]{ if(ChartWatchTask.valid()) ChartWatchTask.wait(); });
     attempt([&]{ if(SkinWatchTask.valid()) SkinWatchTask.wait(); });
 #ifndef __ANDROID__
-    attempt([&]{ RecorderStop(); });
-    attempt([&]{ if(Recorder.AwaitingDecision) RecorderDecide(true); });
-    // Muxer may itself join Finisher: never join both concurrently.
-    attempt([&]{ if(Recorder.Muxer.joinable()) Recorder.Muxer.join(); });
-    attempt([&]{ if(Recorder.Finisher.joinable()) Recorder.Finisher.join(); });
-    attempt([&]{ Recorder.Video.Finish(); });
-    attempt([&]{ RecorderRelease(); });
+    attempt([&]{ RecorderShutdown(); });
     attempt([&]{ RawKeyboard::GetInstance().Stop(); });
     attempt([&]{ DiscordRpc::GetInstance().Stop(); });
 #endif

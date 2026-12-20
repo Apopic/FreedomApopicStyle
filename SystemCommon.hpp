@@ -75,7 +75,8 @@ public:
         JSONDATA(EditorKeepSpacingOnShrink);
         JSONDATA(SongSort);
         JSONDATA(SongSortAll);
-        JSONDATA(RecordPlay);
+        JSONDATA(ReplaySave);
+        JSONDATA(ReplayKeep);
         JSONDATA(RecordFps);
         JSONDATA(RecordCrf);
         JSONDATA(RecordCodec);
@@ -137,6 +138,10 @@ public:
         const bool jirocurrent = JiroChartMode;
         if (JiroChartModeSaved) { JiroChartMode = *JiroChartModeSaved; }
         struct RestoreJiro { bool& v; bool cur; ~RestoreJiro() { v = cur; } } restorejiro{ JiroChartMode, jirocurrent };
+        // リプレイの再生で一時的に変えている設定も、元の値を書く
+        const replay::Options playing = GetPlayOptions();
+        if (OptionsToWrite) { SetPlayOptions(*OptionsToWrite); }
+        struct RestoreOptions { _ConfigData& c; const replay::Options& o; ~RestoreOptions() { if (c.OptionsToWrite) { c.SetPlayOptions(o); } } } restoreoptions{ *this, playing };
 
 #define JSONDATA(name) {#name, name}
         nlohmann::ordered_json data = {
@@ -164,7 +169,8 @@ public:
                 JSONDATA(EditorKeepSpacingOnShrink),
                 JSONDATA(SongSort),
                 JSONDATA(SongSortAll),
-                JSONDATA(RecordPlay),
+                JSONDATA(ReplaySave),
+                JSONDATA(ReplayKeep),
                 JSONDATA(RecordFps),
                 JSONDATA(RecordCrf),
                 JSONDATA(RecordCodec),
@@ -265,6 +271,21 @@ public:
     }
 #endif
 
+    // 演奏の結果が変わる設定 (リプレイに残し、再生する間だけ置き換える)
+    replay::Options GetPlayOptions() const {
+        replay::Options o;
+#define X(name) o.name = name;
+        FAS_REPLAY_OPTIONS(X) X(AutoPlay) X(TrainingMode)
+#undef X
+        return o;
+    }
+    void SetPlayOptions(const replay::Options& o) {
+#define X(name) name = o.name;
+        FAS_REPLAY_OPTIONS(X) X(AutoPlay) X(TrainingMode)
+#undef X
+    }
+    std::optional<replay::Options> OptionsToWrite;      // ある時は、こちらを config.json に書く
+
     bool FirstRun = false;              // config.json が無かった (初めての起動)
     std::string PlayerName = "NoName";
     std::string TitleName = "";         // 称号 (名札の名前の上に表示。空なら表示しない)
@@ -308,11 +329,12 @@ public:
     bool EditorKeepSpacingOnShrink = false;     // 譜面制作: #MEASURE で小節を縮める時も音符の間隔を保つ (はみ出した音符は消す)
     int SongSort = 0;                   // 選曲の並べ替え (songsort::Order)
     bool SongSortAll = false;           // ジャンルに分けず、全部の譜面をまとめて並べる
-    bool RecordPlay = false;            // 演奏を録画して recordings フォルダに MP4 で保存する
+    bool ReplaySave = true;             // 最後まで演奏したら replays フォルダにリプレイを残す
+    int ReplayKeep = 200;               // 残すリプレイの数 (0 なら消さない)
     int RecordFps = 60;
     int RecordCrf = 20;                 // 画質 (libx264 の CRF。小さいほど高画質・大きいファイル)
     std::string RecordCodec = "libx264";    // 映像のエンコーダ (libx264 / h264_nvenc / h264_qsv / h264_amf)
-    std::string RecordFormat = "mp4";       // 保存する形式 (mp4 / mkv / mov / webm / gif / m4a / mp3 / wav / flac)
+    std::string RecordFormat = "mp4";       // 保存する形式 (mp4 / mkv / mov / webm / gif)
     bool ScoreMeter = false;            // 演奏中に判定のずれをメーターで表示する
     bool KeyMapView = true;
     double SongOffset = 0;

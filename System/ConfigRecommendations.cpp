@@ -85,7 +85,7 @@ auto Game::DetectDevice() -> DeviceInfo {
         if (client) { client->Release(); }
         if (device) { device->Release(); }
         if (enumerator) { enumerator->Release(); }
-        // 録画のエンコーダを選ぶために、使っている GPU の会社を調べる (最初のアダプター = 既定の GPU)
+        // 動画のエンコーダを選ぶために、使っている GPU の会社を調べる (最初のアダプター = 既定の GPU)
         IDXGIFactory1* factory = nullptr;
         if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&factory))) {
             IDXGIAdapter1* adapter = nullptr;
@@ -161,22 +161,21 @@ auto Game::BuildRecommendations() -> std::vector<RecommendChange> {
         Integer("バッファサイズ", Config.BufferSize, buffer, true, [rate](int v) { return std::to_string(v) + " (" + FormatNumber(v * 1000.0 / rate, 1) + "ms)"; });
     }
 
-    // ---- 録画 ----
-    // GPU のハードウェアエンコーダが使えるなら CPU を使わないそれにする (演奏中のコマ落ちを防ぐ)。
-    // フレームレートは、ハードウェアエンコーダか 8 スレッド以上の CPU ならリフレッシュレートまで (最大 120)、それ以外は 60
+    // ---- リプレイの動画への書き出し ----
+    // GPU のハードウェアエンコーダが使えるなら、書き出しが速いそれにする。
+    // 書き出しは 1 フレームずつ描くので、PC が遅くてもコマ落ちしない。フレームレートは画面に合わせる (最大 120)
     if (!dev.HwEncoder.empty()) {
         if (Config.RecordCodec != dev.HwEncoder) {
             const std::string want = dev.HwEncoder;
-            out.push_back({ "録画のエンコーダ", Config.RecordCodec, want, false, [this, want] { Config.RecordCodec = want; } });
+            out.push_back({ "動画のエンコーダ", Config.RecordCodec, want, false, [this, want] { Config.RecordCodec = want; } });
         }
     }
     else if (Config.RecordCodec != "libx264" && !rec::FindFfmpeg(GetExecutablePath()).empty() && !EncoderWorks(rec::FindFfmpeg(GetExecutablePath()), std::wstring(Config.RecordCodec.begin(), Config.RecordCodec.end()))) {
-        out.push_back({ "録画のエンコーダ", Config.RecordCodec, "libx264", false, [this] { Config.RecordCodec = "libx264"; } });
+        out.push_back({ "動画のエンコーダ", Config.RecordCodec, "libx264", false, [this] { Config.RecordCodec = "libx264"; } });
     }
     {
-        const bool fast = !dev.HwEncoder.empty() || dev.Threads >= 8;
-        const int fps = fast ? (dev.RefreshRate >= 120 ? 120 : 60) : (dev.Threads <= 4 ? 30 : 60);
-        Integer("録画のフレームレート", Config.RecordFps, fps, false, [](int v) { return std::to_string(v) + " fps"; });
+        const int fps = dev.RefreshRate >= 120 ? 120 : 60;
+        Integer("動画のフレームレート", Config.RecordFps, fps, false, [](int v) { return std::to_string(v) + " fps"; });
     }
     Boolean("SDL GPU 描画 (SDL3 版のみ)", Config.UseGpuRenderer, false, true);
 #endif

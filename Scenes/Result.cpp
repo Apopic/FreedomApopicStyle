@@ -83,10 +83,6 @@ auto Game::ScoreDataLoad(const std::string& chartpath, int courseindex) -> Score
 }
 
 void Game::ResultEnd() {
-#ifndef __ANDROID__
-    RecorderStop(); // リザルトを離れる直前まで録画する
-    if (Recorder.AwaitingDecision) { RecorderDecide(true); }
-#endif
     if (IsMulti) {
         ResultIndex = 0;
         Online.FinishSent = false;
@@ -94,8 +90,8 @@ void Game::ResultEnd() {
         Chart.Init(true);
         return;
     }
-    // オートプレイ (途中で切り替えた場合も) の結果は記録に残さない
-    else if (Chart.AutoUsed || Config.AutoPlay) {}
+    // オートプレイ (途中で切り替えた場合も) とリプレイの結果は記録に残さない
+    else if (Chart.AutoUsed || Config.AutoPlay || Replay.Playing) {}
     else if (const ScoreData saved = ScoreDataLoad(Chart.OriginalData.ChartPath.string(), numeric::Cast<int>(CourseIndex));
         Chart.Judge[0].Score > saved.Score || CrownIndex > saved.Crown || (!saved.HasResult && Chart.Judge[0].Score == saved.Score)) {
         // スコアと王冠はそれぞれ最高記録を残す (王冠だけ更新した場合も保存する)
@@ -105,6 +101,13 @@ void Game::ResultEnd() {
     CrownIndex = 0;
     Dan.Reset();
     Chart.Init(true);
+    ReplayEnd();
+}
+
+int Game::ResultCrown(const JudgeData& judge) {
+    if (judge.Accuracy < 75) { return 0; }
+    if (judge.Accuracy < 90) { return 1; }
+    return judge.Bad != 0 ? 2 : judge.Ok != 0 ? 3 : 4;
 }
 
 void Game::ResultDraw() {
@@ -177,21 +180,7 @@ void Game::ResultDraw() {
     JudgeDraw(Skin.Base->Result.Config.RollPos, Judge.Roll);
     JudgeDraw(Skin.Base->Result.Config.MaxComboPos, Judge.MaxCombo);
 
-    CrownIndex = 0;
-    if (!Chart.IsDanMode()) {
-        if (Judge.Accuracy >= 75) {
-            CrownIndex = 1;
-        }
-        if (Judge.Accuracy >= 90) {
-            CrownIndex = 2;
-        }
-        if (Judge.Accuracy >= 90 && Judge.Bad == 0) {
-            CrownIndex = 3;
-        }
-        if (Judge.Accuracy >= 90 && Judge.Bad == 0 && Judge.Ok == 0) {
-            CrownIndex = 4;
-        }
-    }
+    if (!Chart.IsDanMode()) { CrownIndex = ResultCrown(Judge); }
     else {
         CrownIndex = DanCrown();
 
@@ -258,7 +247,14 @@ void Game::ResultDraw() {
 }
 
 void Game::ResultProc() {
-    UpdateFullComboVoice(std::chrono::steady_clock::now());
+    UpdateFullComboVoice(gameclock::Now());
+    if (Exporting()) { return; }
+    if (Replay.Open) { ReplayPanelProc(); return; }
+
+    if (ReplayOpenButtonShown()) {
+        const PointerState pointer = ReadPointer();
+        if (pointer.LeftPressed && ReplayOpenButton().Contains(pointer.X, pointer.Y)) { ReplayPanelOpen(FavoriteKey(Chart.OriginalData.ChartPath)); return; }
+    }
 
     auto BackInputProc = [&] {
         if (!IsMulti) {
@@ -273,6 +269,7 @@ void Game::ResultProc() {
         };
 
 #ifndef __ANDROID__
+    if (!IsMulti) { Input::GetInstance().HitKeyProcess(VK_F9, KeyState::Down, [&] { ReplayPanelOpen(FavoriteKey(Chart.OriginalData.ChartPath)); }); }
     // Enter・Esc で戻る (戻る時はドンを鳴らす)
     Input::GetInstance().HitKeyProcess(VK_RETURN, KeyState::Down, BackInputProc);
     if (NowScene == Scene::Result) { Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, BackInputProc); }

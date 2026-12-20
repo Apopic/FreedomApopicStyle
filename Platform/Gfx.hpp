@@ -78,6 +78,9 @@ namespace gfx {
     // Nonblocking readiness check for the cooperative input loop.
     bool FrameReady();
     void Present(bool cooperative = false);
+#ifdef _WIN32
+    void Submit();                      // 画面には出さずに、描いたものを GPU に渡す (動画に書き出す時)
+#endif
 
     // ---- 描画の状態 (DxLib の SetDrawBlendMode / SetDrawArea / SetDrawBright / SetDrawAddColor に当たる) ----
     void SetBlend(Blend mode, int param = 255);
@@ -126,9 +129,9 @@ namespace gfx {
 
     // 描画先 (nullptr で画面用テクスチャ。描画はすべてスキンの解像度の画面用テクスチャに行い、Present でウィンドウへ拡大する)
     void SetTarget(const Texture* texture);
-    // 今の描画先を ARGB8888 で読み出す (録画・スクリーンショット)
+    // 今の描画先を ARGB8888 で読み出す (スクリーンショット)
     Image ReadPixels(int x, int y, int w, int h);
-    // 待たない読み出し (録画用)。ReadPixelsAsync で今の描画先を GPU 上で読み出し用にコピーしておき (失敗すると false)、
+    // 待たない読み出し (動画への書き出し用)。ReadPixelsAsync で今の描画先を GPU 上で読み出し用にコピーしておき (失敗すると false)、
     // TakeReadPixels で GPU が終わった分を古い順に受け取る。wait なら終わるまで待つ。受け取れる分が無ければ false
     bool ReadPixelsAsync(int x, int y, int w, int h);
     bool TakeReadPixels(Image& out, bool wait);

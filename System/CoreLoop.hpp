@@ -66,7 +66,7 @@
     double NowDrawTime = 0;
 
     struct FadeData {
-        libarrier::Timer Timer;
+        gameclock::Timer Timer;
         static constexpr double Time = 0.25;
         std::optional<Scene> PendingScene;
         std::chrono::steady_clock::time_point StartedAt{};
@@ -81,7 +81,7 @@
             if (FrameGraph) { gfx::DrawTexture(FrameGraph, 0.0f, 0.0f, (float)skin.Info.Resolution.X, (float)skin.Info.Resolution.Y); }
         }
         void Draw(const _Skin& skin) {
-            const auto now = std::chrono::steady_clock::now();
+            const auto now = gameclock::Now();
             if (!PendingScene && (!Timer.IsRunning() || Timer.GetElapsed().Second() > Time)) {
                 Timer.Reset();
                 return;

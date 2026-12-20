@@ -254,6 +254,8 @@ void Game::BuildConfigItems() {
     play.Items.push_back(Bool("AutoPlay", "譜面を自動で演奏する", Config.AutoPlay));
     play.Items.push_back(Bool("PauseDisplay", "オフライン演奏中に TAB / Esc でポーズ画面を開く (オンラインでは無効)", Config.PauseDisplay));
     play.Items.push_back(Bool("TrainingMode", "小節単位で移動しながら練習する (PageUp / PageDown で移動。押し続けると速くなる)", Config.TrainingMode));
+    play.Items.push_back(Bool("ReplaySave", "最後まで演奏したらリプレイを残す (選曲かリザルトの F9 で再生・動画に書き出す)", Config.ReplaySave));
+    play.Items.push_back(Number("ReplayKeep", "残すリプレイの数。超えたら古いものから消す (「残す」を付けたものは消さない。0 なら消さない)", Config.ReplayKeep, 0, 100000, 10, 0));
     play.Items.push_back(Number("RandomRate", "音符の色を入れ替える割合 (%)", Config.RandomRate, 0, 100, 5, 0));
     play.Items.push_back(Number("ChartSpeed", "譜面のスクロール速度", Config.ChartSpeed, 0.1, 10.0, 0.1, 1));
     play.Items.push_back(Number("SongSpeed", "曲の再生速度", Config.SongSpeed, 0.5, 2.0, 0.05, 2));
@@ -297,7 +299,7 @@ void Game::BuildConfigItems() {
     {
         ConfigItem recommend;
         recommend.Name = "Recommended";
-        recommend.Help = "この端末に合わせて表示・サウンド・録画を設定し、演奏で測ったずれから判定オフセットを決める";
+        recommend.Help = "この端末に合わせて表示・サウンド・動画を設定し、演奏で測ったずれから判定オフセットを決める";
         recommend.Type = ConfigItemType::Action;
         recommend.Get = [] { return std::string("この端末に合わせて設定…"); };
         recommend.Step = [this](int) { OpenRecommendPanel(); };
@@ -352,22 +354,10 @@ void Game::BuildConfigItems() {
 
 #ifndef __ANDROID__
     // ---- 外部ツール ----
-    ConfigCategory toolcat{ "録画とツール" };
-    // ---- 録画 ----
+    ConfigCategory toolcat{ "動画とツール" };
+    // ---- リプレイを動画に書き出す ----
     auto& record = toolcat;
-    record.Items.push_back(Bool("RecordPlay", "演奏を録画して recordings フォルダに保存する (ffmpeg が必要。リザルトで保存するか選ぶ)", Config.RecordPlay));
-    {
-        // ON にした時に ffmpeg が無ければ導入を提案する
-        auto& item = record.Items.back();
-        item.Step = [this, step = item.Step](int n) {
-            step(n);
-            if (Config.RecordPlay && !EnsureTool(ToolKind::Ffmpeg, "録画には ffmpeg が必要です。")) {
-                Config.RecordPlay = false;
-                Config.Write();
-            }
-        };
-    }
-    record.Items.push_back(IntChoice("RecordFps", "録画のフレームレート", Config.RecordFps, { { 30, "30 fps" }, { 60, "60 fps" }, { 120, "120 fps" } }));
+    record.Items.push_back(IntChoice("RecordFps", "リプレイを動画にする時のフレームレート (選曲かリザルトの F9 から書き出す)", Config.RecordFps, { { 30, "30 fps" }, { 60, "60 fps" }, { 120, "120 fps" } }));
     {
         // 保存する形式 (動画・音声のみ)
         ConfigItem it;
@@ -384,13 +374,13 @@ void Game::BuildConfigItems() {
         it.Reset = MakeConfigReset(Config.RecordFormat);
         record.Items.push_back(std::move(it));
     }
-    record.Items.push_back(Number("RecordCrf", "録画の画質 (小さいほど高画質。libx264 の時)", Config.RecordCrf, 14, 32, 1, 0));
+    record.Items.push_back(Number("RecordCrf", "動画の画質 (小さいほど高画質。libx264 の時)", Config.RecordCrf, 14, 32, 1, 0));
     record.Items.push_back(Text("RecordCodec", "映像のエンコーダ (libx264 / h264_nvenc / h264_qsv / h264_amf)", Config.RecordCodec, 32));
     for (ToolKind kind : { ToolKind::Ffmpeg, ToolKind::YtDlp }) {
         ConfigItem it;
         it.Name = ToolName(kind);
         it.Help = kind == ToolKind::Ffmpeg
-            ? "録画・音源の変換に使う。配布元 (BtbN/FFmpeg-Builds, GPL) からダウンロードして導入・更新する"
+            ? "リプレイの動画への書き出し・音源の変換に使う。配布元 (BtbN/FFmpeg-Builds, GPL) からダウンロードして導入・更新する"
             : "SONGURL / MOVIEURL のダウンロードに使う。配布元 (github.com/yt-dlp, Unlicense) からダウンロードして導入・更新する";
         it.Type = ConfigItemType::Action;
         it.Get = [kind] {
