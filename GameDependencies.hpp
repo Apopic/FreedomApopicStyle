@@ -83,6 +83,7 @@
 #include "Library/SongSort.hpp"
 #include "Library/GameClock.hpp"
 #include "Library/Replay.hpp"
+#include "Library/ReplayIcon.hpp"
 #include "Platform/Crash.hpp"
 #include "Library/TempoEstimate.hpp"
 #include "Library/AudioAlignment.hpp"

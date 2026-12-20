@@ -41,23 +41,35 @@ namespace txt {
                 f->Data.assign(std::istreambuf_iterator<char>(in), {});
                 const int offset = stbtt_GetFontOffsetForIndex(f->Data.data(), index);
                 f->Ok = offset >= 0 && stbtt_InitFont(&f->Info, f->Data.data(), offset) != 0;
+                if (!f->Ok) { std::vector<unsigned char>().swap(f->Data); }
             }
             Files[key] = f;
             return f;
         }
-        // 日本語の入った端末のフォント (見つかった最初のもの)
-        std::shared_ptr<FontFile> SystemFont() {
-            static std::shared_ptr<FontFile> font = [] {
-                for (const char* path : { "/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansJP-Regular.otf",
-                        "/system/fonts/DroidSansJapanese.ttf", "/system/fonts/DroidSansFallback.ttf", "/system/fonts/Roboto-Regular.ttf" }) {
-                    auto f = LoadFile(path, 0);
-                    if (f->Ok) { return f; }
-                }
-                return std::make_shared<FontFile>();
-            }();
-            return font;
+        std::vector<std::string> Registered;        // スキンのフォント
+        // 日本語の入ったフォントを、使いたい順に並べたもの。
+        // 新しい Android の NotoSansCJK は CFF2 (可変フォント) で stb_truetype では読めないので、スキンのフォントでも補う
+        std::vector<std::shared_ptr<FontFile>> Fallbacks;
+        const std::vector<std::shared_ptr<FontFile>>& FallbackFonts() {
+            if (!Fallbacks.empty()) { return Fallbacks; }
+            auto add = [](const std::string& path) {
+                auto f = LoadFile(path, 0);
+                if (f->Ok && stbtt_FindGlyphIndex(&f->Info, 0x3042) != 0) { Fallbacks.push_back(f); }       // 「あ」がある
+            };
+            for (const char* path : { "/system/fonts/NotoSansCJK-Regular.ttc", "/system/fonts/NotoSansJP-Regular.otf",
+                    "/system/fonts/DroidSansJapanese.ttf", "/system/fonts/DroidSansFallback.ttf" }) {
+                add(path);
+                if (!Fallbacks.empty()) { break; }
+            }
+            if (Fallbacks.empty()) {
+                for (const auto& path : Registered) { add(path); }
+                add("/system/fonts/NotoSerifCJK-Regular.ttc");      // スキンのフォントに無い漢字
+            }
+            if (auto f = LoadFile("/system/fonts/Roboto-Regular.ttf", 0); f->Ok) { Fallbacks.push_back(f); }
+            if (Fallbacks.empty()) { Fallbacks.push_back(std::make_shared<FontFile>()); }
+            return Fallbacks;
         }
-        std::vector<std::string> Registered;
+        std::shared_ptr<FontFile> SystemFont() { return FallbackFonts().front(); }
         // フォントの名前 (ファミリー名) が name のファイルを登録されたものから探す
         std::shared_ptr<FontFile> FindByName(const std::string& name) {
             for (const auto& path : Registered) {
@@ -116,11 +128,13 @@ namespace txt {
             }
             return out;
         }
-        // その文字を持つフォント (無ければ端末のフォント)
+        // その文字を持つフォント (無ければ日本語のフォントから探す)
         const FontFile* FontFor(const FontEntry& f, int cp) {
             if (f.File && f.File->Ok && stbtt_FindGlyphIndex(&f.File->Info, cp) != 0) { return f.File.get(); }
-            auto sys = SystemFont();
-            return sys->Ok ? sys.get() : (f.File && f.File->Ok ? f.File.get() : nullptr);
+            for (const auto& file : FallbackFonts()) {
+                if (file->Ok && stbtt_FindGlyphIndex(&file->Info, cp) != 0) { return file.get(); }
+            }
+            return f.File && f.File->Ok ? f.File.get() : nullptr;
         }
         float ScaleOf(const FontFile* file, float px) { return stbtt_ScaleForMappingEmToPixels(&file->Info, px); }
 
@@ -354,6 +368,13 @@ namespace txt {
         Draw(DefaultFont(), x, y, buf, color);
     }
     void RegisterFontFile(const std::string& path) {
-        if (std::ranges::find(Registered, path) == Registered.end()) { Registered.push_back(path); }
+        if (std::ranges::find(Registered, path) != Registered.end()) { return; }
+        Registered.push_back(path);
+        // 足したフォントも使って作り直す
+        Fallbacks.clear();
+        Entries.clear();
+        UseOrder.clear();
+        TotalBytes = 0;
+        Widths.clear();
     }
 }

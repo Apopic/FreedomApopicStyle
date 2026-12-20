@@ -153,12 +153,12 @@ void Game::ReplayProc() {
 // ===================================================================== 一覧
 std::string Game::ReplayButtonText(int button) const {
 #ifndef __ANDROID__
-    const char* key[] = { " (Enter)", " (E)", " (F)", " (Delete)", " (Tab)", " (Esc)" };
+    const char* key[] = { " (Enter)", " (E)", " (F)", " (Del)", " (Tab)", " (Esc)" };
 #else
     const char* key[] = { "", "", "", "", "", "" };
 #endif
     const bool keep = Replay.Selected < (int)Replay.List.size() && Replay.List[Replay.Selected].Info.Keep;
-    const char* text[] = { "再生", "動画にする", keep ? "残すのをやめる" : "残す", Replay.ConfirmDelete ? "本当に消す" : "消す", Replay.OnlyChart ? "全部の譜面" : "この譜面だけ", "閉じる" };
+    const char* text[] = { "再生", "動画にする", keep ? "残さない" : "残す", Replay.ConfirmDelete ? "本当に消す" : "消す", Replay.OnlyChart ? "全部の譜面" : "この譜面", "閉じる" };
 #ifdef __ANDROID__
     if (button == 1) { return ""; }     // ffmpeg が無いので書き出せない
 #endif
@@ -235,7 +235,13 @@ int Game::ReplayRows() const {
 
 auto Game::ReplayPanelButton(int button) const -> UIRect {
     const UIRect p = ReplayPanelRect();
-    const float w = (p.R - p.L - 24.0f) / ReplayButtons, h = ConfigLineHeight() * 1.9f;
+    int count = ReplayButtons;
+#ifdef __ANDROID__
+    if (button == 1) { return {}; }     // 「動画にする」は無いので詰める
+    --count;
+    if (button > 1) { --button; }
+#endif
+    const float w = (p.R - p.L - 24.0f) / count, h = ConfigLineHeight() * 1.9f;
     return { p.L + 16.0f + w * button, p.B - 12.0f - h, p.L + 8.0f + w * (button + 1), p.B - 12.0f };
 }
 
@@ -338,14 +344,14 @@ bool Game::ReplayOpenButtonShown() const {
     return NowScene == Scene::Result;
 }
 
+const GraphData& Game::ReplayOpenImage() const {
+    return NowScene == Scene::Result ? Skin.Base->Result.Image.Replay : NowScene == Scene::DanSelect ? Skin.Base->DanSelect.Image.Replay : Skin.Base->SongSelect.Image.Replay;
+}
+
 auto Game::ReplayOpenButton() const -> UIRect {
-    const float h = ConfigLineHeight() * 1.9f, w = ConfigTextWidth("リプレイ (F9)") + 28.0f;
-    if (NowScene != Scene::Result) {
-        const auto& random = NowScene == Scene::DanSelect ? Skin.Base->DanSelect.Image.Random : Skin.Base->SongSelect.Image.Random;
-        const float y = random.Pos.Y + random.Size.Height * 0.5f + 12.0f, r = Skin.Info.Resolution.X - 12.0f;
-        return { r - w, y, r, y + h };
-    }
-    return { Skin.Info.Resolution.X - 16.0f - w, Skin.Info.Resolution.Y - 16.0f - h, Skin.Info.Resolution.X - 16.0f, Skin.Info.Resolution.Y - 16.0f };
+    const auto& image = ReplayOpenImage();
+    const float w = image.Size.Width * 0.5f, h = image.Size.Height * 0.5f;
+    return { image.Pos.X - w, image.Pos.Y - h, image.Pos.X + w, image.Pos.Y + h };
 }
 
 std::string Game::ReplaySelectedChart() const {
@@ -357,15 +363,11 @@ void Game::ReplayDraw() {
     if (Exporting()) { return; }        // 動画には入れない
     const FontData& font = ConfigSmallFont();
     if (ReplayOpenButtonShown()) {
-        const UIRect r = ReplayOpenButton();
-        UIBox(r, gfx::Rgb(40, 44, 64), 225);
-        UIBox(r, gfx::Rgb(150, 154, 175), 255, false);
+        ReplayOpenImage().Draw({});
 #ifndef __ANDROID__
-        const char* text = "リプレイ (F9)";
-#else
-        const char* text = "リプレイ";
+        const UIRect r = ReplayOpenButton();
+        UIText(font, r.L - 8.0f, (r.T + r.B) * 0.5f, "F9", gfx::Rgb(225, 225, 225), 2);
 #endif
-        UIText(font, (r.L + r.R) * 0.5f, (r.T + r.B) * 0.5f, text, gfx::Rgb(255, 255, 255), 1);
     }
     if (Replay.Playing && (NowScene == Scene::Playing || NowScene == Scene::Result)) {
         std::string text = "リプレイ";

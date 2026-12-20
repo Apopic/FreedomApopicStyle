@@ -576,6 +576,18 @@ public:
             }
         };
 
+        // リプレイのボタン。スキンに無ければ、中に入れてある絵を使う
+        auto LoadReplayButton = [&](GraphData& image, const json& data, Pos2D<float> pos) {
+            Releasers.push_back([p = &image] { p->Delete(); });
+            image.Pos = pos;
+            image.Load(SkinDir, data);
+            if (!image.Handles.empty() && image.Handles[0]) { return; }
+            if (gfx::Texture icon = gfx::LoadTextureFromMemory(ReplayIconPng, sizeof(ReplayIconPng))) {
+                if (image.Size.Width <= 0 || image.Size.Height <= 0) { image.Size = { (float)icon.Width(), (float)icon.Height() }; }
+                image.Handles.assign(1, std::move(icon));
+            }
+        };
+
         Dispose();
         ClearStrlenCache();
         Base = new _Base();
@@ -631,6 +643,7 @@ public:
         DataLoad(SongSelect, Image, Search);
         DataLoad(SongSelect, Image, Config);
         DataLoad(SongSelect, Image, Random);
+        LoadReplayButton(Base->SongSelect.Image.Replay, JsonChild(JsonChild(SongSelectdata, "Image"), "Replay"), { Base->SongSelect.Image.Config.Pos.X, Base->SongSelect.Image.Config.Pos.Y + Base->SongSelect.Image.Config.Size.Height + 20.0f });
 
         DataLoad(SongSelect, Font, Title);
         DataLoad(SongSelect, Font, SubTitle);
@@ -661,6 +674,7 @@ public:
         DataLoad(DanSelect, Image, Search);
         DataLoad(DanSelect, Image, Config);
         DataLoad(DanSelect, Image, Random);
+        LoadReplayButton(Base->DanSelect.Image.Replay, JsonChild(JsonChild(DanSelectdata, "Image"), "Replay"), { Base->DanSelect.Image.Config.Pos.X, Base->DanSelect.Image.Config.Pos.Y + Base->DanSelect.Image.Config.Size.Height + 20.0f });
 
         DataLoad(DanSelect, Font, Title);
         DataLoad(DanSelect, Font, SubTitle);
@@ -747,7 +761,7 @@ public:
         DataLoad(Playing, Image, PauseTestRestart);
         DataLoad(Playing, Image, PauseTestExit);
         auto pauseFallback = [&](GraphData& image, const char* name, float x, float y, float w, float h) {
-            if (!image.Handles.empty()) { return; }
+            if (!image.Handles.empty() && image.Handles[0]) { return; }
             fs::path path = skinDirectory.parent_path()/"Default"/"Image"/"Playing"/"PauseMenu"/name;
             std::error_code ec;
             if (!fs::is_regular_file(path, ec)) { path = GetExecutablePath()/"Skins"/"Default"/"Image"/"Playing"/"PauseMenu"/name; }
@@ -840,6 +854,7 @@ public:
         DataLoad(Result, Image, Number);
         DataLoad(Result, Image, Crown);
         DataLoad(Result, Image, Back);
+        LoadReplayButton(Base->Result.Image.Replay, JsonChild(JsonChild(Resultdata, "Image"), "Replay"), { Info.Resolution.X - 80.0f, Info.Resolution.Y - 80.0f });
 
         DataLoad(Result, Font, PlayerName);
         LoadTitleNameFont(Resultdata, Base->Result.Font.TitleName, Base->Result.Font.PlayerName, Base->Result.Config.TitleNamePos, Base->Result.Config.PlayerNamePos, 2.0f);
@@ -972,6 +987,7 @@ public:
                 GraphData Search;
                 GraphData Config;
                 GraphData Random;
+                GraphData Replay;
             } Image;
             struct _Font {
                 FontData Title;
@@ -1006,6 +1022,7 @@ public:
                 GraphData Search;
                 GraphData Config;
                 GraphData Random;
+                GraphData Replay;
             } Image;
             struct _Font {
                 FontData Title;
@@ -1151,6 +1168,7 @@ public:
 
                 GraphData Crown;
 
+                GraphData Replay;
                 GraphData Back;
             } Image;
             struct _Font {

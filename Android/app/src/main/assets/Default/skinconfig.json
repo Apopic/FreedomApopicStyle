@@ -214,6 +214,17 @@
             "Height": 19
           }
         },
+        "Replay": {
+          "FilePath": "Image/SongSelect/Replay.png",
+          "Pos": {
+            "X": 1200,
+            "Y": 380
+          },
+          "Size": {
+            "Width": 80,
+            "Height": 80
+          }
+        },
         "Back": {
           "FilePath": "Image/SongSelect/Back.png",
           "Pos": {
@@ -407,6 +418,17 @@
           "Size": {
             "Width": 26,
             "Height": 19
+          }
+        },
+        "Replay": {
+          "FilePath": "Image/DanSelect/Replay.png",
+          "Pos": {
+            "X": 1200,
+            "Y": 380
+          },
+          "Size": {
+            "Width": 80,
+            "Height": 80
           }
         },
         "Back": {
@@ -1313,6 +1335,17 @@
           "Size": {
             "Width": 26,
             "Height": 19
+          }
+        },
+        "Replay": {
+          "FilePath": "Image/Result/Replay.png",
+          "Pos": {
+            "X": 1200,
+            "Y": 640
+          },
+          "Size": {
+            "Width": 80,
+            "Height": 80
           }
         },
         "Back": {

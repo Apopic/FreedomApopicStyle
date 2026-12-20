@@ -57,6 +57,7 @@
     UIRect ReplayRowRect(int row) const;
     UIRect ReplayPanelButton(int button) const;
     int ReplayRows() const;
+    const GraphData& ReplayOpenImage() const;
     UIRect ReplayOpenButton() const;            // 一覧を開くボタン (リザルト。Android は選曲にも)
     bool ReplayOpenButtonShown() const;
     std::string ReplaySelectedChart() const;    // 選曲で選んでいる譜面
