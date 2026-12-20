@@ -86,7 +86,7 @@ void Game::ScanChartEntries(std::vector<std::unique_ptr<BoxData>>& out, const st
     for (const auto& entry : entries) {
         std::error_code ec;
         const auto extension = ToLower(PathToU8(entry.path().extension()));
-        if (extension == ".tja" || extension == ".osu") {
+        if ((extension == ".tja" || extension == ".osu") && !entry.is_directory(ec)) {     // 名前が .tja で終わるフォルダは譜面ではない
             ChartScanItem item;
             auto ownedChart = std::make_unique<ChartData>();
             item.Chart = ownedChart.get();
@@ -281,7 +281,7 @@ void Game::ApplyCatalog(CatalogBuild&& build) {
     if (!build.Failed.empty()) {
         std::vector<std::string> details;
         for (const auto& [chart, reason] : build.Failed) { details.push_back(chart + ": " + reason); }
-        const std::string first = build.Failed.front().first + " (" + build.Failed.front().second + ")";
+        const std::string first = PathToU8(U8ToPath(build.Failed.front().first).filename());
         ReportProblem(build.Failed.size() == 1 ? "読み込めない譜面があります: " + first
             : "読み込めない譜面が " + std::to_string(build.Failed.size()) + " 個あります: " + first + " ほか", details);
     }

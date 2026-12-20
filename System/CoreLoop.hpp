@@ -141,9 +141,9 @@
     void ShowCrashNotice();
 
     // 操作を止めずに知らせる (画面の上に数秒出す)。ReportProblem は problems.txt にも詳しく残す
-    std::string NoticeText;
+    std::string NoticeText, NoticeTail;     // NoticeTail: 長くても縮めない末尾
     std::chrono::steady_clock::time_point NoticeUntil{};
-    void ShowNotice(std::string text, int seconds = 8);
+    void ShowNotice(std::string text, int seconds = 8, std::string tail = {});
     void ReportProblem(const std::string& summary, const std::vector<std::string>& details);
     void DrawNotice();
     void DrawCatalogWait();

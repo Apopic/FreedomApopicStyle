@@ -482,11 +482,12 @@ void Game::ShowCrashNotice() {
 #endif
 }
 
-void Game::ShowNotice(std::string text, int seconds) {
+void Game::ShowNotice(std::string text, int seconds, std::string tail) {
     NoticeText = std::move(text);
+    NoticeTail = std::move(tail);
     NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
 #ifdef __ANDROID__
-    ShowToast(NoticeText);
+    ShowToast(NoticeText + NoticeTail);
 #endif
 }
 
@@ -523,7 +524,8 @@ void Game::ReportProblem(const std::string& summary, const std::vector<std::stri
         for (const auto& line : details) { out << "    " << line << "\r\n"; }
         written = out.good();
     }
-    ShowNotice(summary + (written && !details.empty() ? "  (詳しくは problems.txt)" : ""));
+    // 長い時は見出しの方を縮め、「problems.txt」の案内は必ず見えるようにする
+    ShowNotice(summary, 8, written && !details.empty() ? "  (詳しくは problems.txt)" : "");
 }
 
 void Game::DrawNotice() {
@@ -533,7 +535,7 @@ void Game::DrawNotice() {
     if (Exporting()) { return; }
     const FontData& font = ConfigSmallFont();
     const float w = (float)Skin.Info.Resolution.X, lh = ConfigLineHeight();
-    const std::string text = FitText(NoticeText, font.Handle, w - 48, false);
+    const std::string text = FitText(NoticeText, font.Handle, w - 48 - ConfigTextWidth(NoticeTail.c_str()), false) + NoticeTail;
     const float tw = ConfigTextWidth(text.c_str());
     const UIRect back{ (w - tw) * 0.5f - 16.0f, 6.0f, (w + tw) * 0.5f + 16.0f, 6.0f + lh * 1.5f };
     UIBox(back, gfx::Rgb(24, 16, 8), 240);
