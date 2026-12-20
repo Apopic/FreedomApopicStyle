@@ -132,6 +132,17 @@
     <ClCompile Include="System\ConfigRecommendations.cpp" />
     <ClCompile Include="Scenes\ConfigMenu.cpp" />
     <ClCompile Include="Scenes\Editor.cpp" />
+    <ClCompile Include="Scenes\EditorFile.cpp" />
+    <ClCompile Include="Scenes\EditorCheck.cpp" />
+    <ClCompile Include="Scenes\EditorAudio.cpp" />
+    <ClCompile Include="Scenes\EditorLayout.cpp" />
+    <ClCompile Include="Scenes\EditorButtons.cpp" />
+    <ClCompile Include="Scenes\EditorSelection.cpp" />
+    <ClCompile Include="Scenes\EditorCommands.cpp" />
+    <ClCompile Include="Scenes\EditorGimmick.cpp" />
+    <ClCompile Include="Scenes\EditorJiro.cpp" />
+    <ClCompile Include="Scenes\EditorPreview.cpp" />
+    <ClCompile Include="Scenes\EditorDraw.cpp" />
     <ClCompile Include="System\Recorder.cpp" />
     <ClCompile Include="System\Replay.cpp" />
     <ClCompile Include="System\SongFilter.cpp" />
@@ -153,6 +164,7 @@
     <ClInclude Include="Library\ExMath.hpp" />
     <ClInclude Include="Library\NumericCast.hpp" />
     <ClInclude Include="Library\EditorLayout.hpp" />
+    <ClInclude Include="Library\JiroNumber.hpp" />
     <ClInclude Include="Library\PreviewRoll.hpp" />
     <ClInclude Include="Library\ExString.hpp" />
     <ClInclude Include="Library\Input.hpp" />

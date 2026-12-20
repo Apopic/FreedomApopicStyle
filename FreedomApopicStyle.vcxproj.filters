@@ -81,6 +81,39 @@
     <ClCompile Include="Scenes\Editor.cpp">
       <Filter>ソース ファイル\Scenes</Filter>
     </ClCompile>
+    <ClCompile Include="Scenes\EditorFile.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorCheck.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorAudio.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorLayout.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorButtons.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorSelection.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorCommands.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorGimmick.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorJiro.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorPreview.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\EditorDraw.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
     <ClCompile Include="System\Recorder.cpp">
       <Filter>ソース ファイル\System</Filter>
     </ClCompile>
@@ -179,6 +212,7 @@
     <ClInclude Include="Library\NumericCast.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\PreviewRoll.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\EditorLayout.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="Library\JiroNumber.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\ExMath.hpp">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
