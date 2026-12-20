@@ -3,6 +3,7 @@
 // 変わる時だけ描画命令を出す。表示は待機可能なスワップチェーン (遅延 1 フレーム) で、VSync を切った時はティアリングを許す。
 #include "../GfxShared.hpp"
 #include "WinInternal.hpp"
+#include "../Crash.hpp"
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <d3dcompiler.h>
@@ -11,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <utility>
 #include <vector>
 
 #pragma comment(lib, "d3d12.lib")
@@ -790,6 +792,8 @@ float4 PS(PSIn i) : SV_Target {
         DumpDebugMessages();
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
             Fail("GPU device removed", S.Device->GetDeviceRemovedReason());
+            static bool reported = false;
+            if (!std::exchange(reported, true)) { crash::Report("描画デバイスが失われた (GPU のドライバの停止など): " + S.Error, true); }
             PostMessageW(S.Hwnd, WM_CLOSE, 0, 0);
             return;
         }

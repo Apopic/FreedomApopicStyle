@@ -519,6 +519,7 @@ bool Game::EditorLoad(const fs::path& path, std::string raw) {
     Editor.Recover.reset();
     Editor.CheckTop = 0;
     Editor.CheckSelected = -1;
+    crash::Set(crash::Info::Chart, FavoriteKey(path));
     Editor.WasSjis = !raw.empty() && !is_valid_utf8(raw);
     Editor.Path = path;
     if (ToLower(PathToU8(path.extension())) == ".osu") {
@@ -897,6 +898,7 @@ void Game::EditorNewChart(const fs::path& path, const fs::path& audio) {
     ++Editor.Revision;
     Editor.Doc = tja::Document::NewChart(PathToU8(path.stem()), wave);
     Editor.Path = path;
+    crash::Set(crash::Info::Chart, FavoriteKey(path));
     Editor.Open = true;
     Editor.PreviewJiro = Config.JiroChartMode;
     Editor.WasSjis = false;

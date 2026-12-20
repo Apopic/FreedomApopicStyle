@@ -612,9 +612,10 @@ void Game::BoxDatasUpdate() {
 
     const SearchQuery query = BuildFilterQuery(Filter);
     const bool filtering = !query.Empty();
+    const bool flat = filtering || Config.SongSortAll;      // ジャンルの箱を出さない
 
     auto recursive = [&](const std::vector<std::unique_ptr<BoxData>>& datas, auto& self) -> void {
-        if (!filtering) {
+        if (!flat) {
             // 通常の一覧: ジャンル (開いていれば中身) → このフォルダの譜面
             for (const auto& data : datas) {
                 if (!data->IsGenre() || !GenreHasCharts(*data->GetGenre(), IsDanSelect())) { continue; }
@@ -624,18 +625,24 @@ void Game::BoxDatasUpdate() {
                 }
             }
         }
+        std::vector<BoxData*> charts;
         for (const auto& data : datas) {
             if (data->IsGenre()) {
-                if (filtering) { self(data->GetGenre()->Datas, self); }
+                if (flat) { self(data->GetGenre()->Datas, self); }
                 continue;
             }
             const ChartData& chart = *data->GetChart();
             if (chart.IsDan != IsDanSelect()) { continue; }
             if (filtering && !MatchChart(chart, query)) { continue; }
-            BoxDatas.push_back(data.get());
+            (flat ? BoxDatas : charts).push_back(data.get());
+        }
+        if (!flat) {
+            SortCharts(charts);
+            BoxDatas.insert(BoxDatas.end(), charts.begin(), charts.end());
         }
         };
     recursive(TempBoxDatas, recursive);
+    if (flat) { SortCharts(BoxDatas); }
 }
 
 void Game::DrawSearchStatus(const FontData& font) {
@@ -644,6 +651,9 @@ void Game::DrawSearchStatus(const FontData& font) {
     std::string status;
     if (!Filter.Empty()) {
         status = "絞り込み中: " + Filter.Summary() + "  (" + std::to_string(BoxDatas.size()) + "件)";
+    }
+    if (Config.SongSort != 0 || Config.SongSortAll) {
+        status += (status.empty() ? "" : "   ") + std::string("並び: ") + songsort::Name(songsort::FromInt(Config.SongSort)) + (Config.SongSortAll ? " / 全部まとめて" : "");
     }
     if (std::chrono::steady_clock::now() < SelectMessageUntil) {
         status += (status.empty() ? "" : "   ") + SelectMessage;
@@ -656,7 +666,7 @@ void Game::DrawSearchStatus(const FontData& font) {
     if (!FilterUI.Open) {
         // 画面下の操作方法 (画面幅で折り返し、背景を付けて読みやすくする)
 #ifndef __ANDROID__
-        const auto lines = WrapText("Space: 絞り込み  F5: お気に入り  F6: お気に入りのみ表示  F7: 譜面制作で開く", sfont.Handle, resx - 32);
+        const auto lines = WrapText("Space: 絞り込み・並べ替え  F8: 並べ替え  F5: お気に入り  F6: お気に入りのみ表示  F7: 譜面制作で開く", sfont.Handle, resx - 32);
 #else
         const auto lines = WrapText("タップ: 選ぶ  選んでいる曲をタップ: 決定  上下にドラッグ: 移動  検索ボタン: 絞り込み", sfont.Handle, resx - 32);
 #endif

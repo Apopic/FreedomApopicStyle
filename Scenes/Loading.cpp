@@ -167,6 +167,8 @@ void Game::LoadingProc() {
         loaded = LoadData.Load(chartpath, textptr.get(), true, &Skin);
     }
 
+    crash::Set(crash::Info::Chart, FavoriteKey(chartpath) + " (" + CourseLabel((int)CourseIndex) + ")");
+
     if (!loaded || CourseIndex >= (size_t)CourseType::Count || !LoadData.Courses[CourseIndex].IsPlayable) {
         // 失敗の理由: ファイルが開けない・ヘッダーが読めない・選んだコースが無い
         std::string reason = !loaded ? (LoadData.LoadError.empty() ? std::string("ファイルを開けません (見つからない・使用中・アクセスできない)") : LoadData.LoadError)
@@ -998,6 +1000,9 @@ RollType = '\0'
 #ifndef __ANDROID__
     LastHitTick = RawKeyboard::Now();
 #endif
+
+    // 最近遊んだ順に使う (自動演奏・テストプレイ・配布された譜面は数えない)
+    if (!OnlineGuest && !Editor.Testing && !Config.AutoPlay) { RecordLastPlayed(Chart.OriginalData.ChartPath); }
 
     NowScene = Scene::Playing;
 }

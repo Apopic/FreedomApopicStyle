@@ -73,6 +73,8 @@ public:
         JSONDATA(EditorGrids);
         JSONDATA(EditorCustomGrids);
         JSONDATA(EditorKeepSpacingOnShrink);
+        JSONDATA(SongSort);
+        JSONDATA(SongSortAll);
         JSONDATA(RecordPlay);
         JSONDATA(RecordFps);
         JSONDATA(RecordCrf);
@@ -160,6 +162,8 @@ public:
                 JSONDATA(EditorGrids),
                 JSONDATA(EditorCustomGrids),
                 JSONDATA(EditorKeepSpacingOnShrink),
+                JSONDATA(SongSort),
+                JSONDATA(SongSortAll),
                 JSONDATA(RecordPlay),
                 JSONDATA(RecordFps),
                 JSONDATA(RecordCrf),
@@ -302,6 +306,8 @@ public:
     std::vector<int> EditorGrids{ 4, 8, 12, 16, 24, 32, 48 };    // 譜面制作でよく使うグリッドの分割数
     std::vector<int> EditorCustomGrids;
     bool EditorKeepSpacingOnShrink = false;     // 譜面制作: #MEASURE で小節を縮める時も音符の間隔を保つ (はみ出した音符は消す)
+    int SongSort = 0;                   // 選曲の並べ替え (songsort::Order)
+    bool SongSortAll = false;           // ジャンルに分けず、全部の譜面をまとめて並べる
     bool RecordPlay = false;            // 演奏を録画して recordings フォルダに MP4 で保存する
     int RecordFps = 60;
     int RecordCrf = 20;                 // 画質 (libx264 の CRF。小さいほど高画質・大きいファイル)

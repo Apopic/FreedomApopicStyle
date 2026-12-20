@@ -79,6 +79,8 @@
 #include "Library/EditorForms.hpp"
 #include "Library/EditorAutosave.hpp"
 #include "Library/ChartCheck.hpp"
+#include "Library/SongSort.hpp"
+#include "Platform/Crash.hpp"
 #include "Library/TempoEstimate.hpp"
 #include "Library/AudioAlignment.hpp"
 #include "Library/TimeStretch.hpp"

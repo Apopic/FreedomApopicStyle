@@ -22,6 +22,8 @@ Log.txt
 temp.tja
 config.json
 favorites.json
+recent.json
+/crash/
 scoredata.json
 chartcache.bin
 MultiServer.ini

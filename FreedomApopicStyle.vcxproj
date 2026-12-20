@@ -104,6 +104,7 @@
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="SystemCommon.cpp" />
     <ClCompile Include="Platform\Audio.cpp" />
+    <ClCompile Include="Platform\Crash.cpp" />
     <ClCompile Include="Platform\Movie.cpp" />
     <ClCompile Include="Platform\GfxShared.cpp" Condition="'$(FasBackend)'=='Win'" />
     <ClCompile Include="Platform\Win\Gfx.cpp" Condition="'$(FasBackend)'=='Win'" />

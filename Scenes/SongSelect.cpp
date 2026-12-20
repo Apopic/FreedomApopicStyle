@@ -14,7 +14,7 @@ void Game::SongSelectInit() {
     SongSelectTransitionStart = -1;
     SongSelectResultStart = ((int)sys::Ticks());
 
-    BoxDatasUpdate();
+    BoxDatasUpdateKeepSelection();      // 遊んだ後はクリア状況・遊んだ日時が変わり、並びも変わることがある
     if (BoxDatas.empty() && !Filter.Empty()) {
         // 前回の絞り込み条件に一致する譜面がなくなっていたら解除する
         Filter = FilterConditions();
@@ -102,7 +102,7 @@ void Game::UpdateSongSelectAnimation(int now) {
 
 // base の箱が属するジャンル (開いたジャンルの箱ならそれ自身) を閉じ、カーソルをそのジャンルの箱へ移す
 void Game::CloseSongSelectGenre(int base) {
-    if (BoxDatas.empty() || !Filter.Empty() || base < 0 || base >= (int)BoxDatas.size()) { return; }
+    if (BoxDatas.empty() || IsFlatList() || base < 0 || base >= (int)BoxDatas.size()) { return; }
     BoxData* current = BoxDatas[(size_t)base];
     BoxData* genreBox = nullptr;
     if (current->IsGenre() && current->GetGenre()->IsOpen) { genreBox = current; }
@@ -651,6 +651,10 @@ void Game::SongSelectProc() {
                 ToggleFavoriteOnly();
                 DemoSongPlayBlank.Reset();
                 ResetDemoSong();
+                });
+            Input::GetInstance().HitKeyProcess(VK_F8, KeyState::Down, [&] {
+                Skin.Base->SongSelect.SE.Ka.Play();
+                CycleSongSort();
                 });
             Input::GetInstance().HitKeyProcess(VK_F7, KeyState::Down, [&] {
                 // 選んでいる譜面を譜面制作モードで開く

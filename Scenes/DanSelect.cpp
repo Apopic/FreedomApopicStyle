@@ -17,7 +17,7 @@ void Game::DanSelectInit() {
     SongSelectOpenAmount = 0;
     SongSelectClosingFrom = SongSelectClosingHeight = 0;
 
-    BoxDatasUpdate();
+    BoxDatasUpdateKeepSelection();
     if (BoxDatas.empty() && !Filter.Empty()) {
         // 前回の絞り込み条件に一致する譜面がなくなっていたら解除する
         Filter = FilterConditions();
@@ -237,6 +237,10 @@ void Game::DanSelectProc() {
                 ToggleFavoriteOnly();
                 DemoSongPlayBlank.Reset();
                 ResetDemoSong();
+                });
+            Input::GetInstance().HitKeyProcess(VK_F8, KeyState::Down, [&] {
+                Skin.Base->DanSelect.SE.Ka.Play();
+                CycleSongSort();
                 });
             Input::GetInstance().HitKeyProcess(VK_F7, KeyState::Down, [&] {
                 // 選んでいる譜面を譜面制作モードで開く

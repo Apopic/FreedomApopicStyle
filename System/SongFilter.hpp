@@ -14,6 +14,7 @@
         int Course = -1;                // -1 = すべて
         bool FavoriteOnly = false;
 
+        bool operator==(const FilterConditions&) const = default;
         bool Empty() const {
             return strtrim(Keyword).empty() && Genre.empty() && Course < 0 && !FavoriteOnly;
         }
@@ -45,11 +46,13 @@
     }
     size_t CountFilterMatches(const FilterConditions& f) const;
 
-    enum FilterRow { RowKeyword, RowExact, RowGenre, RowCourse, RowFavorite, RowButtons, FilterRowCount };
+    enum FilterRow { RowKeyword, RowExact, RowGenre, RowCourse, RowSort, RowSortAll, RowFavorite, RowButtons, FilterRowCount };
     static constexpr int FilterButtonCount = 4;
     struct FilterPanelState {
         bool Open = false;
         FilterConditions Edit;
+        songsort::Order Sort = songsort::Order::Standard;
+        bool SortAll = false;
         int Selected = 0;
         int Button = 0;                 // 0: 検索, 1: リセット, 2: ランダム, 3: 閉じる
         bool Editing = false;
@@ -78,6 +81,20 @@
     void OpenFilterPanel();
     void CloseFilterPanel();
     void ApplyFilter(bool random);
+
+    // ---- 並べ替え (Config.SongSort / SongSortAll) ----
+    bool IsFlatList() const { return !Filter.Empty() || Config.SongSortAll; }     // ジャンルの箱を出さず譜面だけを並べている
+    void SortCharts(std::vector<BoxData*>& charts);
+    std::optional<double> SortKey(const ChartData& chart, songsort::Order order);
+    void SetSongSort(songsort::Order order, bool all);      // 変えて一覧を作り直し、設定を保存する
+    void CycleSongSort();                                   // F8: 次の並べ方へ
+    void BoxDatasUpdateKeepSelection();                     // 一覧を作り直しても、選んでいた譜面を選んだままにする
+
+    // 最後に遊んだ日時 (recent.json。キーはお気に入りと同じ)
+    std::unordered_map<std::string, int64_t> LastPlayed;
+    bool LastPlayedLoaded = false;
+    void LoadLastPlayed();
+    void RecordLastPlayed(const fs::path& chartpath);
 
     void DrawFilterPanel(const FontData& titlefont);
 

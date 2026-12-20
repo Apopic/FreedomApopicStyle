@@ -49,7 +49,7 @@ auto Game::FilterRowType(int row) -> ConfigItemType {
 }
 
 const char* Game::FilterRowLabel(int row) {
-    static const char* labels[] = { "キーワード", "一致のしかた", "ジャンル", "コース", "お気に入りのみ" };
+    static const char* labels[] = { "キーワード", "一致のしかた", "ジャンル", "コース", "並べ替え", "並べる範囲", "お気に入りのみ" };
     return row >= 0 && row < (int)std::size(labels) ? labels[row] : "";
 }
 
@@ -60,6 +60,8 @@ const char* Game::FilterRowHelp(int row) {
     case RowGenre: return "譜面フォルダのジャンルで絞り込む (中のジャンルも含む)";
     case RowCourse: return "そのコースがある譜面だけ";
     case RowFavorite: return "★ を付けた譜面だけ (選曲画面の F5 で ★)";
+    case RowSort: return "レベル・クリア状況は「コース」で選んだコースの値 (すべての時は一番高いもの)";
+    case RowSortAll: return "ジャンルごと: ジャンルの中で並べる / 全部まとめて: ジャンルに分けずに並べる";
     default: return "ランダム: 当てはまる譜面から 1 曲選ぶ";
     }
 }
@@ -72,6 +74,8 @@ std::string Game::FilterRowValue(int row) {
     case RowGenre: return e.Genre.empty() ? "すべて" : e.Genre;
     case RowCourse: return CourseLabel(e.Course);
     case RowFavorite: return e.FavoriteOnly ? "ON" : "OFF";
+    case RowSort: return songsort::Name(FilterUI.Sort);
+    case RowSortAll: return FilterUI.SortAll ? "全部まとめて" : "ジャンルごと";
     default: return "";
     }
 }
@@ -81,6 +85,12 @@ void Game::FilterStep(int row, int dir) {
     switch (row) {
     case RowExact: e.Exact = !e.Exact; break;
     case RowFavorite: e.FavoriteOnly = !e.FavoriteOnly; break;
+    case RowSortAll: FilterUI.SortAll = !FilterUI.SortAll; break;
+    case RowSort: {
+        const int n = (int)songsort::Order::Count;
+        FilterUI.Sort = (songsort::Order)(((int)FilterUI.Sort + (dir > 0 ? 1 : -1) + n) % n);
+        break;
+    }
     case RowGenre: {
         const int n = (int)FilterUI.Genres.size() + 1;   // 0 = すべて
         auto it = std::ranges::find(FilterUI.Genres, e.Genre);
@@ -142,6 +152,8 @@ auto Game::FilterButtonRect(int index) const -> UIRect {
 void Game::OpenFilterPanel() {
     FilterUI.Open = true;
     FilterUI.Edit = Filter;
+    FilterUI.Sort = songsort::FromInt(Config.SongSort);
+    FilterUI.SortAll = Config.SongSortAll;
     FilterUI.Selected = RowKeyword;
     FilterUI.Button = 0;
     FilterUI.PreviewDirty = true;
@@ -179,6 +191,14 @@ void Game::CloseFilterPanel() {
 
 void Game::ApplyFilter(bool random) {
     const FilterConditions previous = Filter;
+    const bool sameFilter = Filter == FilterUI.Edit;
+    const bool sortChanged = (int)FilterUI.Sort != Config.SongSort || FilterUI.SortAll != Config.SongSortAll;
+    if (sameFilter && !random) {
+        // 絞り込みはそのまま (並べ替えだけ、または何も変えていない)
+        if (sortChanged) { SetSongSort(FilterUI.Sort, FilterUI.SortAll); }
+        CloseFilterPanel();
+        return;
+    }
     Filter = FilterUI.Edit;
     BoxDatasUpdate();
     if (BoxDatas.empty()) {
@@ -187,11 +207,104 @@ void Game::ApplyFilter(bool random) {
         ShowSelectMessage("条件に一致する譜面がありません");
         return;
     }
+    if (sortChanged) { SetSongSort(FilterUI.Sort, FilterUI.SortAll); }
     BoxDataIndex = random ? sys::Rand((int)BoxDatas.size() - 1) : 0;
     ShowSelectMessage(Filter.Empty() ? std::string("絞り込みを解除しました") : std::to_string(BoxDatas.size()) + " 件見つかりました");
     DemoSongPlayBlank.Reset();
     ResetDemoSong();
     CloseFilterPanel();
+}
+
+// 並べ替えの値。無い (コースが無い・遊んだことが無い) 時は空
+std::optional<double> Game::SortKey(const ChartData& chart, songsort::Order order) {
+    using enum songsort::Order;
+    switch (order) {
+    case LevelAsc: case LevelDesc:
+    case ClearAsc: case ClearDesc: {
+        const bool level = order == LevelAsc || order == LevelDesc;
+        std::optional<double> best;
+        std::string path;
+        for (int i = 0; i < (int)CourseType::Count; ++i) {
+            if (!chart.Courses[i].IsPlayable || (Filter.Course >= 0 && Filter.Course != i)) { continue; }
+            double value = 0;
+            if (level) { value = (double)chart.Courses[i].Level; }
+            else {
+                // 記録なし (-1) → クリアしていない (0) → 王冠の順
+                if (path.empty()) { path = chart.ChartPath.string(); }
+                const ScoreData score = ScoreDataLoad(path, i);
+                value = score.Crown > 0 ? score.Crown : score.Score > 0 || score.HasResult ? 0 : -1;
+            }
+            best = best ? std::max(*best, value) : value;
+        }
+        return best;
+    }
+    case BpmAsc: case BpmDesc:
+        return chart.BPM;
+    case RecentAsc: case RecentDesc: {
+        const auto it = LastPlayed.find(FavoriteKey(chart.ChartPath));
+        return it != LastPlayed.end() ? std::optional<double>((double)it->second) : std::nullopt;
+    }
+    default:
+        return std::nullopt;
+    }
+}
+
+void Game::SortCharts(std::vector<BoxData*>& charts) {
+    const songsort::Order order = songsort::FromInt(Config.SongSort);
+    if (order == songsort::Order::Standard || charts.size() < 2) { return; }
+    if (!LastPlayedLoaded) { LoadLastPlayed(); }
+    std::vector<std::optional<double>> keys;
+    keys.reserve(charts.size());
+    for (const BoxData* box : charts) { keys.push_back(SortKey(*box->GetChart(), order)); }
+    std::vector<BoxData*> sorted;
+    sorted.reserve(charts.size());
+    for (size_t i : songsort::Arrange(keys, songsort::Descending(order))) { sorted.push_back(charts[i]); }
+    charts = std::move(sorted);
+}
+
+void Game::BoxDatasUpdateKeepSelection() {
+    const BoxData* selected = BoxDataIndex >= 0 && BoxDataIndex < (int)BoxDatas.size() ? BoxDatas[BoxDataIndex] : nullptr;
+    BoxDatasUpdate();
+    if (const auto it = std::ranges::find(BoxDatas, selected); it != BoxDatas.end()) { BoxDataIndex = (int)(it - BoxDatas.begin()); }
+    else { BoxDataIndex = BoxDatas.empty() ? 0 : std::clamp<int>(BoxDataIndex, 0, (int)BoxDatas.size() - 1); }
+}
+
+void Game::SetSongSort(songsort::Order order, bool all) {
+    Config.SongSort = (int)order;
+    Config.SongSortAll = all;
+    Config.Write();
+    BoxDatasUpdateKeepSelection();
+    if (IsFlatList()) { BoxDataIndex = 0; }     // まとめて並べた時は、先頭から見られるようにする
+    SongSelectMotionIndex = -1;                 // 並びが変わったので、箱の動きは止めた状態から
+    DemoSongPlayBlank.Reset();
+    ResetDemoSong();
+    if (order == songsort::Order::Standard && !all) { ShowSelectMessage("並べ替えを解除しました"); }    // 並べ替え中は、並び方をいつも画面の上に出している
+}
+
+void Game::CycleSongSort() {
+    SetSongSort((songsort::Order)(((int)songsort::FromInt(Config.SongSort) + 1) % (int)songsort::Order::Count), Config.SongSortAll);
+}
+
+void Game::LoadLastPlayed() {
+    LastPlayedLoaded = true;
+    LastPlayed.clear();
+    std::ifstream ifs(GetExecutablePath() / "recent.json");
+    if (!ifs.is_open()) { return; }
+    const json data = json::parse(ifs, nullptr, false);
+    if (!data.is_object() || !data.contains("charts") || !data["charts"].is_object()) { return; }
+    for (const auto& [key, time] : data["charts"].items()) {
+        if (time.is_number_integer()) { LastPlayed[key] = time.get<int64_t>(); }
+    }
+}
+
+void Game::RecordLastPlayed(const fs::path& chartpath) {
+    if (!LastPlayedLoaded) { LoadLastPlayed(); }
+    LastPlayed[FavoriteKey(chartpath)] = (int64_t)std::time(nullptr);
+    json charts = json::object();
+    for (const auto& [key, time] : LastPlayed) { charts[key] = time; }
+    const json data = { { "version", 1 }, { "charts", std::move(charts) } };
+    std::ofstream ofs(GetExecutablePath() / "recent.json");
+    ofs << data.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
 }
 
 void Game::DrawFilterPanel(const FontData& titlefont) {
@@ -211,7 +324,7 @@ void Game::DrawFilterPanel(const FontData& titlefont) {
     UIBox(r, gfx::Rgb(18, 20, 32), 238);
     UIBox(r, white, 200, false);
     const FontData& title = titlefont.Handle != -1 && titlefont.Size <= lh * 1.6f ? titlefont : sfont;
-    UIText(title, r.L + 24, r.T + lh * 1.1f, FitText("譜面の絞り込み", title.Handle, r.R - r.L - 48, false), white);
+    UIText(title, r.L + 24, r.T + lh * 1.1f, FitText("譜面の絞り込み・並べ替え", title.Handle, r.R - r.L - 48, false), white);
 
     const float labelw = FilterValueRect(0).L - (r.L + 32) - 12;
     for (int row = 0; row < RowButtons; ++row) {
@@ -251,7 +364,7 @@ void Game::DrawFilterPanel(const FontData& titlefont) {
         }
     }
 
-    static const char* buttons[FilterButtonCount] = { "検索", "リセット", "ランダム", "閉じる" };
+    static const char* buttons[FilterButtonCount] = { "決定", "リセット", "ランダム", "閉じる" };
     for (int i = 0; i < FilterButtonCount; ++i) {
         const UIRect b = FilterButtonRect(i);
         const bool current = FilterUI.Selected == RowButtons && FilterUI.Button == i;
@@ -334,7 +447,7 @@ void Game::FilterPanelProc() {
         Se(true);
         switch (button) {
         case 0: ApplyFilter(false); break;
-        case 1: FilterUI.Edit = FilterConditions(); FilterUI.PreviewDirty = true; break;
+        case 1: FilterUI.Edit = FilterConditions(); FilterUI.Sort = songsort::Order::Standard; FilterUI.SortAll = false; FilterUI.PreviewDirty = true; break;
         case 2: ApplyFilter(true); break;
         default: CloseFilterPanel(); break;
         }

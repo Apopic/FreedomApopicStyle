@@ -136,4 +136,5 @@
     bool GetVSyncWaitLog();
 
     void Main();
+    void ShowCrashNotice();
 #endif // FAS_GAME_MEMBER_DECLARATIONS

@@ -170,6 +170,12 @@ void Game::Draw() {
         }
 
         MemScene = NowScene;
+        // 落ちた時の記録に書く情報
+        crash::Set(crash::Info::Scene, std::string(magic_enum::enum_name(NowScene)) + (IsMulti ? " (オンライン)" : ""));
+        crash::Set(crash::Info::Graphics, gfx::BackendName());
+        crash::Set(crash::Info::Audio, snd::DeviceDescription());
+        if (NowScene == Scene::Editor) { crash::Set(crash::Info::Chart, FavoriteKey(Editor.Path)); }
+        else if (NowScene != Scene::Loading && NowScene != Scene::Playing && NowScene != Scene::Result) { crash::Set(crash::Info::Chart, ""); }
         // 一時的に有効にした次郎形式は、演奏・リザルトから離れたら元に戻す
         if (Config.JiroChartModeSaved && NowScene != Scene::Loading && NowScene != Scene::Playing && NowScene != Scene::Result) {
             Config.JiroChartMode = *Config.JiroChartModeSaved;
@@ -429,12 +435,27 @@ bool Game::GetVSyncWaitLog() {
     return _waitvsyncLog.exchange(false);
 }
 
+// 前回落ちていたら、記録があることを 1 回だけ知らせる
+void Game::ShowCrashNotice() {
+    const fs::path log = crash::TakeNotice();
+    if (log.empty()) { return; }
+    const std::string text = "前回はエラーで終了しました。その時の記録を残してあります。\ncrash/" + PathToU8(log.filename());
+#ifndef __ANDROID__
+    if (MessageBoxA((HWND)sys::NativeWindow(), (text + "\n\nフォルダを開きますか？").c_str(), "FreedomApopicStyle", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+        ShellExecuteW(nullptr, L"open", log.parent_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+#else
+    ShowToast(text);
+#endif
+}
+
 void Game::Main() {
     struct CleanupGuard { Game& GameRef; ~CleanupGuard() { GameRef.Cleanup(); } } cleanup{*this};
 
     if (!Init()) {
         return;
     }
+    ShowCrashNotice();
 
     libarrier::Timer WaitTimer;
     WaitTimer.Start();
