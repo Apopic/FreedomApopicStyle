@@ -300,15 +300,16 @@ void Game::DrawPlayerChar(double now, size_t lane, Pos2D<float> offset) {
     image.Draw(offset,sequence->empty()?numeric::Cast<int>(index):(*sequence)[index]);
 }
 
-void Game::DrawSliced(const GraphData& g, Pos2D<float> pos, float slice, int index) {
+void Game::DrawSliced(const GraphData& g, Pos2D<float> pos, float slice, Size2D<float> base, int index) {
     if (slice <= 0 || index < 0 || index >= (int)g.Handles.size()) { DrawFrame(g, pos, index); return; }
     const int sw = (int)g.Handles[(size_t)index].Width(), sh = (int)g.Handles[(size_t)index].Height();
     const float l = g.Pos.X + pos.X - g.Size.Width * 0.5f, t = g.Pos.Y + pos.Y - g.Size.Height * 0.5f;
     const float w = g.Size.Width, h = g.Size.Height;
-    const float c = std::min({ slice, w * 0.5f, h * 0.5f, sw * 0.5f, sh * 0.5f });
-    const int ci = (int)c;
+    const float c = std::min({ slice, w * 0.5f, h * 0.5f });
+    // 画像が表示より大きい時は、画像の側の角も同じ割合で大きく切り出す (伸ばす真ん中は必ず残す)
+    const int cx = (int)std::min(c * sw / std::max(base.Width, 1.0f), (sw - 1) * 0.5f), cy = (int)std::min(c * sh / std::max(base.Height, 1.0f), (sh - 1) * 0.5f);
     const float dx[4] = { l, l + c, l + w - c, l + w }, dy[4] = { t, t + c, t + h - c, t + h };
-    const int sx[4] = { 0, ci, sw - ci, sw }, sy[4] = { 0, ci, sh - ci, sh };
+    const int sx[4] = { 0, cx, sw - cx, sw }, sy[4] = { 0, cy, sh - cy, sh };
     for (int y = 0; y < 3; ++y) {
         for (int x = 0; x < 3; ++x) {
             if (sx[x + 1] <= sx[x] || sy[y + 1] <= sy[y]) { continue; }

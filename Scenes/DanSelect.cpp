@@ -77,7 +77,7 @@ void Game::DanSelectDraw() {
         const bool selected = slot == (int)SongSelectScrollTarget;
         const unsigned int boost = selected ? 200 : 0;
         gfx::SetAddColor(std::min(255u,data.GenreColor.R+boost), std::min(255u,data.GenreColor.G+boost), std::min(255u,data.GenreColor.B+boost));
-        DrawSliced(box, {}, skin.Config.BoxSlice);
+        DrawSliced(box, {}, skin.Config.BoxSlice, skin.Image.Box.Size);
         gfx::SetAddColor(0, 0, 0);
         const bool expandedTitle = selected && !data.IsGenre();
         const float titleY = box.Pos.Y - (box.Size.Height-skin.Image.Box.Size.Height)*.5f + (expandedTitle ? 8*SongSelectOpenAmount : 0);

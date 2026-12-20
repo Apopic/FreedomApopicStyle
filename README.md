@@ -274,4 +274,6 @@ ON にすると、太鼓さん次郎と同じ時刻の計算 (整数ミリ秒)�
 - 大音符の効果音: `Playing.SE.DonBig` / `KaBig`
 - ポーズ画面: `Playing.Image` の `PauseShade` / `PausePanel` / `PauseResume` / `PauseRestart` / `PauseExit` / `PauseCursor` (譜面制作のテストプレイでは `PauseTestResume` / `PauseTestRestart` / `PauseTestExit`)。
   書かなければ `Default` スキンの画像を使います
+- 選曲・段位の箱の角 (`SongSelect` / `DanSelect` の `Config.BoxSlice`): 角の大きさ (画面上の px)。箱が広がっても角の形が伸びません。`0` なら画像全体を伸ばします
+- リプレイのボタン (`SongSelect` / `DanSelect` / `Result` の `Image.Replay`): 書かなければ内蔵の絵を使います
 - 称号の位置: `Playing` / `Result` の `Font.TitleName` と `Config.TitleNamePos`

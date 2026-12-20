@@ -912,7 +912,7 @@
     // 画像の 1 コマを (pos からのずれで) 描く。番号が範囲外なら何もしない
     static void DrawFrame(const GraphData& g, Pos2D<float> pos, int index);
     // 角を伸ばさずに 9 分割で伸ばして描く (slice <= 0 なら普通に伸ばす)
-    static void DrawSliced(const GraphData& g, Pos2D<float> pos, float slice, int index = 0);
+    static void DrawSliced(const GraphData& g, Pos2D<float> pos, float slice, Size2D<float> base, int index = 0);     // base: 伸ばす前の大きさ
     void PlayingInit();
     struct PlayingPauseState {
         bool Active = false;

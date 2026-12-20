@@ -309,7 +309,7 @@ void Game::SongSelectDraw() {
             unsigned int c = 200 * selected;
             gfx::SetBlend(gfx::Blend::Alpha, contentAlpha);
             gfx::SetAddColor(std::min(255u, BoxDatas[i]->GenreColor.R + c), std::min(255u, BoxDatas[i]->GenreColor.G + c), std::min(255u, BoxDatas[i]->GenreColor.B + c));
-            DrawSliced(box, {}, Skin.Base->SongSelect.Config.BoxSlice);
+            DrawSliced(box, {}, Skin.Base->SongSelect.Config.BoxSlice, Skin.Base->SongSelect.Image.Box.Size);
             gfx::SetAddColor(0, 0, 0);
 
             if (BoxDatas[i]->IsGenre()) {

@@ -974,7 +974,7 @@ public:
                 Pos2D<float> HighScorePos;
                 Pos2D<float> KeyWordPos;
                 float CourseBoxDistance = 80;
-                float BoxSlice = 0;                     // 箱の画像の角の大きさ (0 より大きいと 9 分割で伸ばす。角は伸ばさない)
+                float BoxSlice = 0;                     // 箱の角の大きさ (画面上の px。0 より大きいと 9 分割で伸ばし、角は伸ばさない)
             } Config;
             struct _Image {
                 GraphData BackGround;
@@ -1008,7 +1008,7 @@ public:
         } SongSelect;
         struct _DanSelect {
             struct _Config {
-                float BoxSlice = 16;
+                float BoxSlice = 0;
                 Pos2D<float> BoxDistance;
                 Pos2D<float> SongBoxListPos;
                 Pos2D<float> KeyWordPos;
