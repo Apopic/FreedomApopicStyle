@@ -543,6 +543,7 @@ void Game::Cleanup() noexcept {
     attempt([&]{ if(Editor.StretchTask.valid()) Editor.StretchTask.wait(); });
     attempt([&]{ if(Editor.WaveTask.valid()) Editor.WaveTask.wait(); });
     attempt([&]{ if(Editor.EstimateTask.valid()) Editor.EstimateTask.wait(); });
+    attempt([&]{ EditorAutoSave(true); });      // 保存していない譜面を残す (次に開いた時に復元できる)
     attempt([&]{ if(ChartWatchTask.valid()) ChartWatchTask.wait(); });
     attempt([&]{ if(SkinWatchTask.valid()) SkinWatchTask.wait(); });
 #ifndef __ANDROID__

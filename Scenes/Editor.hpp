@@ -48,9 +48,17 @@
         std::vector<ClipItem> Clipboard;
         bool SavedAutoPlay = false;
         bool SelectMode = false;        // 範囲選択のモード (タッチでも範囲を選べるように。Shift+クリックと同じ)
-        // 譜面の一覧から開く (Android。ファイルを選ぶ画面の代わり)
+        // 自動保存 (Library/EditorAutosave.hpp)
+        uint64_t AutoSaveRevision = 0;  // 最後に自動保存した (または開いた・保存した) 時の Revision
+        bool AutoSaveWaiting = false;   // まだ自動保存していない変更がある
+        std::chrono::steady_clock::time_point AutoSaveAt{};
+        std::future<std::string> AutoSaveTask;      // 書き込み中 (結果は失敗した理由。成功なら空)
+        std::string AutoSaveError;      // 最後に知らせた失敗 (同じ失敗は 1 回だけ知らせる)
+        std::optional<autosave::Entry> Recover;     // 開いた譜面に残っていた自動保存 (復元するか尋ねている)
+        std::string RecoverFileTime;
+        // 自動保存の一覧から開く
         bool Browsing = false;
-        std::vector<fs::path> BrowseList;
+        std::vector<autosave::Entry> BrowseList;
         int BrowseTop = 0;
         // 自動推定 (BPM・開始オフセット・拍子)
         bool Estimating = false;
@@ -129,7 +137,23 @@
 #else
     void EditorPick(int kind, bool, bool audio, const fs::path& folder, const std::wstring&);
 #endif
-    // ---- 譜面の一覧から開く ----
+    // ---- 自動保存と復元 ----
+    static fs::path EditorAutoSaveFolder();
+    // 変更から少し経ったら別スレッドで書く (now: 待たずに今すぐ書き終える)
+    void EditorAutoSave(bool now);
+    // 書き込み中のものを待つ
+    void EditorAutoSaveFinish();
+    // 今の譜面の自動保存を消す (保存した時・保存せずに閉じた時)
+    void EditorAutoSaveRemove();
+    // 開いた譜面に自動保存が残っていれば、復元するか尋ねる
+    void EditorAutoSaveCheck();
+    bool EditorRestore(const autosave::Entry& entry);
+    void EditorRecoverOpen(const autosave::Entry& entry);
+    void EditorRecoverProc(const PointerState& pt);
+    void EditorRecoverDraw(const FontData& sfont);
+    UIRect EditorRecoverRect() const;
+    UIRect EditorRecoverButton(int i) const;
+    // ---- 自動保存の一覧から開く ----
 
     float EditorBrowseRowHeight() const;
     int EditorBrowseRows() const;
@@ -138,6 +162,7 @@
     void EditorBrowseDraw(const FontData& sfont);
     fs::path EditorDefaultFolder() const;
     bool EditorOpen(const fs::path& path);
+    bool EditorLoad(const fs::path& path, std::string raw);
     // 元の文字コードで書く (Shift_JIS で表せない文字があれば UTF-8 (BOM 付き))
     bool EditorSave();
     // SONGURL の URL から音源をダウンロードして WAVE の場所に保存する (選曲画面の SONGURL と同じ yt-dlp を使う)

@@ -173,6 +173,191 @@ void Game::EditorPick(int kind, bool, bool audio, const fs::path& folder, const 
 }
 
 #endif
+namespace {
+    std::string EditorTimeText(int64_t seconds) {
+        const std::time_t value = (std::time_t)seconds;
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &value);
+#else
+        localtime_r(&value, &tm);
+#endif
+        char text[32];
+        std::strftime(text, sizeof(text), "%Y/%m/%d %H:%M", &tm);
+        return text;
+    }
+    int64_t UnixNow() { return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+    // TJA を読み、カーソルを置ける形 (コース・小節が 1 つ以上) にする
+    std::optional<tja::Document> EditorParse(const std::string& raw) {
+        TextLines text;
+        text.LoadFromMemory(raw);
+        if (text.lines.empty()) { return std::nullopt; }
+        tja::Document doc = tja::Document::Parse(text.lines);
+        if (doc.Courses.empty()) {
+            tja::Course course;
+            course.Header = { "COURSE:Oni", "LEVEL:1" };
+            course.Measures.resize(16);
+            doc.Courses.push_back(std::move(course));
+        }
+        // 小節の無いコース (#START の直後に #END) でもカーソルを置けるよう 1 小節は用意する
+        for (auto& course : doc.Courses) {
+            if (course.Measures.empty()) { course.Measures.resize(1); }
+        }
+        return doc;
+    }
+}
+
+// ---- 自動保存と復元 ----
+fs::path Game::EditorAutoSaveFolder() { return GetExecutablePath() / "autosave"; }
+
+void Game::EditorAutoSave(bool now) {
+    auto report = [&](std::string error) {
+        if (!error.empty()) {
+            Editor.AutoSaveRevision = 0;        // 次の機会にもう一度書く
+            if (error != Editor.AutoSaveError) { EditorMessage("自動保存できません: " + error); }
+        }
+        Editor.AutoSaveError = std::move(error);
+    };
+    auto finish = [&] {
+        std::string error;
+        try { error = Editor.AutoSaveTask.get(); }
+        catch (const std::exception& e) { error = e.what(); }
+        report(std::move(error));
+    };
+    if (Editor.AutoSaveTask.valid()) {
+        if (!now && Editor.AutoSaveTask.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return; }
+        finish();
+    }
+    if (!Editor.Open || !Editor.Dirty || Editor.Path.empty() || Editor.Revision == Editor.AutoSaveRevision) { Editor.AutoSaveWaiting = false; return; }
+    const auto time = std::chrono::steady_clock::now();
+    if (!now) {
+        // 続けて編集している間も、3 秒ごとには書く
+        if (!Editor.AutoSaveWaiting) { Editor.AutoSaveWaiting = true; Editor.AutoSaveAt = time + std::chrono::seconds(3); }
+        if (time < Editor.AutoSaveAt) { return; }
+    }
+    Editor.AutoSaveWaiting = false;
+    Editor.AutoSaveRevision = Editor.Revision;
+    autosave::Entry entry{ Editor.Path, UnixNow(), Editor.WasSjis, Editor.Course, Editor.CursorMeasure, {} };
+    Editor.AutoSaveTask = std::async(std::launch::async, [entry = std::move(entry), doc = Editor.Doc, folder = EditorAutoSaveFolder()]() mutable -> std::string {
+        entry.Text = doc.Write();
+        return autosave::Write(folder, entry) ? std::string() : std::string("書き込みできません (") + autosave::Utf8(folder) + ")";
+    });
+    if (now) { finish(); }
+}
+
+void Game::EditorAutoSaveFinish() {
+    if (Editor.AutoSaveTask.valid()) {
+        try { (void)Editor.AutoSaveTask.get(); } catch (...) {}
+    }
+}
+
+void Game::EditorAutoSaveRemove() {
+    EditorAutoSaveFinish();     // 消した後に書かれないように
+    Editor.AutoSaveRevision = Editor.Revision;
+    Editor.AutoSaveWaiting = false;
+    if (!Editor.Path.empty()) { autosave::Remove(EditorAutoSaveFolder(), Editor.Path); }
+}
+
+void Game::EditorAutoSaveCheck() {
+    Editor.Recover = autosave::Find(EditorAutoSaveFolder(), Editor.Path);
+    if (!Editor.Recover) { return; }
+    try {
+        // 保存した直後に落ちた時など、ファイルと同じ内容なら尋ねない
+        if (Editor.Doc.Write() == Editor.Recover->Text) { Editor.Recover.reset(); EditorAutoSaveRemove(); return; }
+    }
+    catch (const std::exception&) {}
+    Editor.RecoverFileTime.clear();
+    std::error_code ec;
+    const auto written = fs::last_write_time(Editor.Path, ec);
+    if (!ec) {
+        const int64_t seconds = UnixNow() + std::chrono::duration_cast<std::chrono::seconds>(written - fs::file_time_type::clock::now()).count();
+        Editor.RecoverFileTime = EditorTimeText(seconds) + (seconds > Editor.Recover->SavedAt ? "  ※ 自動保存より新しいファイルです" : "");
+    }
+}
+
+// 今開いている譜面を自動保存の内容に置き換える (元に戻すで、ファイルの内容に戻せる)
+bool Game::EditorRestore(const autosave::Entry& entry) {
+    auto doc = EditorParse(entry.Text);
+    if (!doc) { EditorMessage("自動保存を読み込めませんでした"); return false; }
+    EditorStoreFolds();
+    EditorChange();
+    Editor.Doc = std::move(*doc);
+    Editor.Course = std::clamp(entry.Course, 0, (int)Editor.Doc.Courses.size() - 1);
+    EditorLoadFolds();
+    Editor.CursorMeasure = entry.Measure;
+    Editor.CursorSlot = 0;
+    EditorClamp();
+    EditorMessage("自動保存から復元しました (" + EditorTimeText(entry.SavedAt) + ")。譜面のファイルに残すには保存してください");
+    return true;
+}
+
+void Game::EditorRecoverOpen(const autosave::Entry& entry) {
+    std::error_code ec;
+    if (fs::exists(entry.Path, ec)) {
+        if (!EditorOpen(entry.Path)) { return; }
+    }
+    else {
+        // 譜面のファイルがもう無い: 自動保存の内容だけで開く
+        if (!EditorLoad(entry.Path, entry.Text)) { return; }
+        Editor.WasSjis = entry.Sjis;
+    }
+    Editor.Recover.reset();
+    EditorRestore(entry);
+}
+
+auto Game::EditorRecoverRect() const -> UIRect {
+    const float lh = EditorLine(), w = std::min(EditorResX() - 32.0f, lh * 34.0f), h = lh * 15.5f;
+    const float x = (EditorResX() - w) * 0.5f, y = std::max(8.0f, (EditorResY() - h) * 0.5f);
+    return { x, y, x + w, y + h };
+}
+
+auto Game::EditorRecoverButton(int i) const -> UIRect {
+    const UIRect p = EditorRecoverRect();
+    const float lh = EditorLine(), top = p.T + lh * 6.5f + lh * 2.9f * i;
+    return { p.L + 20.0f, top, p.R - 20.0f, top + lh * 2.5f };
+}
+
+void Game::EditorRecoverProc(const PointerState& pt) {
+    int action = -1;
+    for (int i = 0; i < 3; ++i) {
+        if (pt.LeftPressed && EditorRecoverButton(i).Contains(pt.X, pt.Y)) { action = i; }
+    }
+#ifndef __ANDROID__
+    Input::GetInstance().HitKeyProcess(VK_RETURN, KeyState::Down, [&] { action = 0; });
+    Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, [&] { action = 2; });
+#endif
+    if (action < 0) { return; }
+    const autosave::Entry entry = std::move(*Editor.Recover);
+    Editor.Recover.reset();
+    if (action == 0) { EditorRestore(entry); }
+    else if (action == 1) { EditorAutoSaveRemove(); EditorMessage("自動保存を消し、譜面のファイルの内容で開きました"); }
+    else { EditorClose(); }     // 自動保存は残る (次に開いた時にまた尋ねる)
+}
+
+void Game::EditorRecoverDraw(const FontData& sfont) {
+    const unsigned int white = gfx::Rgb(255, 255, 255), gray = gfx::Rgb(150, 150, 150);
+    const float lh = EditorLine();
+    const UIRect p = EditorRecoverRect();
+    UIBox({ 0, 0, EditorResX(), EditorResY() }, gfx::Rgb(0, 0, 0), 150);
+    UIBox(p, gfx::Rgb(18, 20, 32), 245);
+    UIBox(p, gfx::Rgb(255, 200, 40), 255, false);
+    const float w = p.R - p.L - 40.0f;
+    UIText(sfont, p.L + 20, p.T + lh, FitText("保存していない変更が自動保存に残っています", sfont.Handle, w, false), white);
+    UIText(sfont, p.L + 20, p.T + lh * 2.4f, FitText(PathToU8(Editor.Path.filename()), sfont.Handle, w, false), white);
+    UIText(sfont, p.L + 20, p.T + lh * 3.8f, FitText("自動保存: " + EditorTimeText(Editor.Recover->SavedAt), sfont.Handle, w, false), gray);
+    UIText(sfont, p.L + 20, p.T + lh * 5.2f, FitText("譜面のファイル: " + Editor.RecoverFileTime, sfont.Handle, w, false), gray);
+#ifndef __ANDROID__
+    const char* labels[] = { "復元する (Enter)", "復元しない (自動保存を消す)", "後で決める (Esc)" };
+#else
+    const char* labels[] = { "復元する", "復元しない (自動保存を消す)", "後で決める" };
+#endif
+    for (int i = 0; i < 3; ++i) {
+        const UIRect b = EditorRecoverButton(i);
+        UIBox(b, i == 0 ? gfx::Rgb(214, 116, 20) : gfx::Rgb(60, 64, 84), 240);
+        UIText(sfont, (b.L + b.R) * 0.5f, (b.T + b.B) * 0.5f, FitText(labels[i], sfont.Handle, b.R - b.L - 8, false), white, 1);
+    }
+}
+
 float Game::EditorBrowseRowHeight() const { return EditorLine() * 2.2f; }
 
 int Game::EditorBrowseRows() const { return std::max(1, (int)((EditorResY() - EditorLine() * 5.0f) / EditorBrowseRowHeight())); }
@@ -189,7 +374,8 @@ void Game::EditorBrowseProc(const PointerState& pt) {
         if (pt.LeftPressed && EditorBrowseRow(r).Contains(pt.X, pt.Y)) {
             Editor.Browsing = false;
             Skin.Base->Title.SE.Don.Play();
-            EditorOpen(Editor.BrowseList[Editor.BrowseTop + r]);
+            const autosave::Entry entry = Editor.BrowseList[Editor.BrowseTop + r];
+            EditorRecoverOpen(entry);
             return;
         }
     }
@@ -202,17 +388,18 @@ void Game::EditorBrowseProc(const PointerState& pt) {
 
 void Game::EditorBrowseDraw(const FontData& sfont) {
     const unsigned int white = gfx::Rgb(255, 255, 255), gray = gfx::Rgb(150, 150, 150);
-    UIText(sfont, 24, EditorLine(), "開く譜面を選んでください (上下にドラッグでスクロール)", white);
+    UIText(sfont, 24, EditorLine(), "復元する自動保存を選んでください", white);
     const UIRect back{ EditorResX() - 200.0f, 8.0f, EditorResX() - 24.0f, EditorLine() * 2.0f };
     UIBox(back, gfx::Rgb(60, 64, 84), 230);
     UIText(sfont, (back.L + back.R) * 0.5f, (back.T + back.B) * 0.5f, "戻る", white, 1);
     const int n = (int)Editor.BrowseList.size(), rows = EditorBrowseRows();
     for (int r = 0; r < rows && Editor.BrowseTop + r < n; ++r) {
         const UIRect row = EditorBrowseRow(r);
-        const fs::path& p = Editor.BrowseList[Editor.BrowseTop + r];
+        const auto& entry = Editor.BrowseList[Editor.BrowseTop + r];
+        const fs::path& p = entry.Path;
         UIBox(row, gfx::Rgb(44, 48, 64), 230);
         UIText(sfont, row.L + 12, row.T + (row.B - row.T) * 0.33f, FitText(PathToU8(p.stem()), sfont.Handle, row.R - row.L - 24, false), white);
-        UIText(sfont, row.L + 12, row.T + (row.B - row.T) * 0.75f, FitText(PathToU8(p.parent_path().filename()), sfont.Handle, row.R - row.L - 24, false), gray);
+        UIText(sfont, row.L + 12, row.T + (row.B - row.T) * 0.75f, FitText("自動保存 " + EditorTimeText(entry.SavedAt) + "   " + PathToU8(p.parent_path()), sfont.Handle, row.R - row.L - 24, false), gray);
     }
     UIText(sfont, EditorResX() - 24, EditorResY() - EditorLine(), std::to_string(Editor.BrowseTop + 1) + "-" + std::to_string(std::min(n, Editor.BrowseTop + rows)) + " / " + std::to_string(n), gray, 2);
 }
@@ -230,22 +417,19 @@ bool Game::EditorOpen(const fs::path& path) {
         return false;
     }
     std::string raw((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    if (!EditorLoad(path, std::move(raw))) { return false; }
+    EditorAutoSaveCheck();
+    return true;
+}
+
+bool Game::EditorLoad(const fs::path& path, std::string raw) {
     if (raw.starts_with("\xEF\xBB\xBF")) { raw.erase(0, 3); }
-    TextLines text;
-    text.LoadFromMemory(raw);
+    auto doc = EditorParse(raw);
+    if (!doc) { EditorMessage("譜面を読み込めませんでした (osu!taiko は Mode:1 に対応)"); return false; }
+    EditorAutoSaveFinish();
     ++Editor.Revision;
-    if (text.lines.empty()) { EditorMessage("譜面を読み込めませんでした (osu!taiko は Mode:1 に対応)"); return false; }
-    Editor.Doc = tja::Document::Parse(text.lines);
-    if (Editor.Doc.Courses.empty()) {
-        tja::Course course;
-        course.Header = { "COURSE:Oni", "LEVEL:1" };
-        course.Measures.resize(16);
-        Editor.Doc.Courses.push_back(std::move(course));
-    }
-    // 小節の無いコース (#START の直後に #END) でもカーソルを置けるよう 1 小節は用意する
-    for (auto& course : Editor.Doc.Courses) {
-        if (course.Measures.empty()) { course.Measures.resize(1); }
-    }
+    Editor.Doc = std::move(*doc);
+    Editor.Recover.reset();
     Editor.WasSjis = !raw.empty() && !is_valid_utf8(raw);
     Editor.Path = path;
     if (ToLower(PathToU8(path.extension())) == ".osu") {
@@ -262,6 +446,7 @@ bool Game::EditorOpen(const fs::path& path) {
         return std::ranges::any_of(c.Header, [](const std::string& h) { return tja::StartsWithKey(h, "#HBSCROLL") || tja::StartsWithKey(h, "#BMSCROLL"); });
     })) && tja::Document::GetValue(Editor.Doc.Header, "FASOSUFORMAT").empty();
     Editor.Dirty = false;
+    Editor.AutoSaveRevision = Editor.Revision;
     Editor.Undo.clear();
     Editor.Redo.clear();
     Editor.Course = 0;
@@ -308,17 +493,11 @@ bool Game::EditorSave() {
     }
     fs::path temp = Editor.Path;
     temp += ".tmp";
-    {
-        std::ofstream ofs(temp, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            EditorMessage("保存できませんでした (書き込みできない場所です)");
-            return false;
-        }
-        ofs.write(bytes.data(), (std::streamsize)bytes.size());
-        if (!ofs) {
-            EditorMessage("保存できませんでした");
-            return false;
-        }
+    // 保存したら自動保存を消すので、先にディスクへ確実に書き込む
+    if (!autosave::WriteDurable(temp, bytes)) {
+        fs::remove(temp, ec);
+        EditorMessage("保存できませんでした (書き込みできない場所か、空き容量がありません)");
+        return false;
     }
     fs::rename(temp, Editor.Path, ec);
     if (ec) {
@@ -327,6 +506,7 @@ bool Game::EditorSave() {
         return false;
     }
     Editor.Dirty = false;
+    EditorAutoSaveRemove();
     Editor.WasSjis = sjis;
     Editor.Rescan = true;
     EditorMessage("保存しました: " + PathToU8(Editor.Path.filename()) + (sjis ? " (Shift_JIS)" : " (UTF-8)"));
@@ -621,6 +801,8 @@ void Game::EditorNewChart(const fs::path& path, const fs::path& audio) {
     if (!audio.empty()) {
         wave = EditorWaveValue(audio, path.parent_path());
     }
+    EditorAutoSaveFinish();
+    Editor.Recover.reset();
     ++Editor.Revision;
     Editor.Doc = tja::Document::NewChart(PathToU8(path.stem()), wave);
     Editor.Path = path;
@@ -651,6 +833,7 @@ void Game::EditorTestPlay() {
     EditorStopPreview();
     try { Editor.TestText = Editor.Doc.Write(); }
     catch (const std::exception& e) { EditorMessage(std::string("テストプレイできません: ") + e.what()); return; }
+    EditorAutoSave(true);
     Editor.TestMeasure = Editor.CursorMeasure;
     Editor.Testing = true;
     Editor.SavedTraining = Config.TrainingMode;
@@ -1524,9 +1707,11 @@ void Game::EditorClose() {
         EditorMessage("保存していない変更があります。もう一度押すと保存せずに閉じます");
         return;
     }
+    if (Editor.Dirty) { EditorAutoSaveRemove(); }       // 保存しないことを選んだ
     EditorReleaseSong();
     Editor.Open = false;
     Editor.Dirty = false;
+    Editor.BrowseList = autosave::List(EditorAutoSaveFolder());
     Editor.Panel = EditorState::PanelType::None;
     Editor.Undo.clear();
     Editor.Redo.clear();
@@ -3425,6 +3610,7 @@ void Game::EditorInit() {
         Chart.Init(true);
         Editor.TestText.clear();
     }
+    if (!Editor.Open) { Editor.BrowseList = autosave::List(EditorAutoSaveFolder()); }
     PointerPrev.Left = PointerPrev.Right = true;
 #ifndef __ANDROID__
     sys::ShowCursor(true);
@@ -3461,8 +3647,9 @@ void Game::EditorDraw() {
     }
     else if (!Editor.Open) {
         UIText(font, resx * 0.5f, resy * 0.25f, "譜面制作", white, 1);
-        const char* labels[] = { "新しい譜面を作る…", "譜面を開く…", "戻る" };
-        for (int i = 0; i < 3; ++i) {
+        std::vector<std::string> labels = { "新しい譜面を作る…", "譜面を開く…", "戻る" };
+        if (!Editor.BrowseList.empty()) { labels.insert(labels.begin() + 2, "自動保存から復元… (" + std::to_string(Editor.BrowseList.size()) + " 件)"); }
+        for (int i = 0; i < (int)labels.size(); ++i) {
             const UIRect b = EditorStartButton(i);
             UIBox(b, gfx::Rgb(50, 54, 70), 230);
             UIBox(b, white, 160, false);
@@ -3670,6 +3857,7 @@ void Game::EditorDraw() {
             }
         }
     }
+    if (Editor.Open && Editor.Recover) { EditorRecoverDraw(sfont); }
 #ifndef __ANDROID__
     EditorDrawFields();
     if (Editor.Editing) {
@@ -4388,6 +4576,7 @@ bool Game::EditorHitLane(int x, int y, int& measure, int& slot) {
 
 void Game::EditorProc() {
     auto Back = [&] { NowScene = EditorReturnScene; };
+    EditorAutoSave(false);
     if (Editor.WaveAnalyzing) {
         if (!Editor.WaveTask.valid() || Editor.WaveTask.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return; }
         Editor.WaveAnalyzing = false;
@@ -4449,6 +4638,7 @@ void Game::EditorProc() {
         return;
     }
     const PointerState pt = ReadPointer();
+    if (Editor.Open && Editor.Recover) { EditorRecoverProc(pt); return; }
 
     if (Editor.FormOpen) {
 #ifdef __ANDROID__
@@ -4539,8 +4729,16 @@ void Game::EditorProc() {
 #endif
         };
         if (Editor.Browsing) { EditorBrowseProc(pt); return; }
-        for (int i = 0; i < 3; ++i) {
-            if (pt.LeftPressed && EditorStartButton(i).Contains(pt.X, pt.Y)) { Start(i); return; }
+        const bool recover = !Editor.BrowseList.empty();
+        for (int i = 0; i < (recover ? 4 : 3); ++i) {
+            if (!pt.LeftPressed || !EditorStartButton(i).Contains(pt.X, pt.Y)) { continue; }
+            if (recover && i == 2) {
+                Skin.Base->Title.SE.Don.Play();
+                Editor.Browsing = true;
+                Editor.BrowseTop = 0;
+            }
+            else { Start(i == 3 ? 2 : i); }
+            return;
         }
 #ifndef __ANDROID__
         Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, Back);
