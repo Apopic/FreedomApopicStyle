@@ -184,11 +184,11 @@ void Game::LoadingProc() {
         // 失敗の理由: ファイルが開けない・ヘッダーが読めない・選んだコースが無い
         std::string reason = !loaded ? (LoadData.LoadError.empty() ? std::string("ファイルを開けません (見つからない・使用中・アクセスできない)") : LoadData.LoadError)
             : "選んだコース (" + std::string(CourseIndex < (size_t)CourseType::Count ? magic_enum::enum_name((CourseType)CourseIndex) : "?") + ") がこの譜面にありません (COURSE: と #START を確認してください)";
-        ShowErrorDialog(PathToU8(chartpath) + " の読み込みに失敗しました。\n原因: " + reason);
         if (OnlineGuest && Online.Song) {
-            Online.FailedSerial = Online.Song->Serial;
+            OnlineSongFailed(Online.Song->Serial);      // ダイアログを閉じるまで待たせない
             Online.Song->Wipe();
         }
+        ShowErrorDialog(PathToU8(chartpath) + " の読み込みに失敗しました。\n原因: " + reason);
         Dan.Reset();
         ReplayEnd();
         NowScene = PrevScene;
@@ -991,8 +991,13 @@ RollType = '\0'
             Online.LoadedSerial = 0;
         }
         else {
-            Online.LoadedSerial = Online.Song->Serial;
-            Online.Net.Send(fasnet::Msg::Ready, fasnet::U32Value{ Online.LoadedSerial });
+            if (Chart.SongData.Handle == -1) {
+                OnlineSongFailed(Online.Song->Serial);      // 音源を読み込めない
+            }
+            else {
+                Online.LoadedSerial = Online.Song->Serial;
+                Online.Net.Send(fasnet::Msg::Ready, fasnet::U32Value{ Online.LoadedSerial });
+            }
             // 譜面と音源は読み込み済み (音源はデコード済みのデータを DxLib が保持) なので、受信したデータは消去する
             Online.Song->Wipe();
             fasnet::crypto::SecureZero(textptr->data.data(), textptr->data.size());

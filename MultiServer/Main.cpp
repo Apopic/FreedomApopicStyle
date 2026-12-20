@@ -37,6 +37,7 @@ namespace {
 
     constexpr auto HelloTimeout = std::chrono::seconds(10);
     constexpr auto RejectLinger = std::chrono::milliseconds(500);
+    constexpr auto KickLinger = std::chrono::seconds(3);        // 曲の送信中でも理由が届くように長めに待つ
     constexpr auto PublishInterval = std::chrono::milliseconds(500);
     constexpr auto PollInterval = std::chrono::milliseconds(10);    // 新しい接続を確かめる間隔 (メッセージは届いたらすぐ処理する)
     constexpr size_t MaxConnections = 16;       // 参加前の接続も含めた上限 (接続だけを大量に開かれてもスレッドを増やさない)
@@ -289,12 +290,12 @@ namespace {
             }
         }
 
-        void OnLeave(uint32_t id) {
+        void OnLeave(uint32_t id, const char* how = " が退出しました") {
             auto pit = std::ranges::find(m_Room.Players, id, &PlayerInfo::Id);
             if (pit == m_Room.Players.end()) {
                 return;
             }
-            Log(pit->Name + " が退出しました");
+            Log(pit->Name + how);
             const bool washost = pit->IsHost;
             m_Room.Players.erase(pit);
 
@@ -303,8 +304,11 @@ namespace {
             }
             else {
                 if (washost) {
-                    m_Room.Players.front().IsHost = true;
-                    Log(m_Room.Players.front().Name + " がホストになりました");
+                    // 演奏中は、演奏している人を優先する (結果の画面から戻せるように)
+                    auto next = std::ranges::find_if(m_Room.Players, &PlayerInfo::InPlay);
+                    if (next == m_Room.Players.end()) { next = m_Room.Players.begin(); }
+                    next->IsHost = true;
+                    Log(next->Name + " がホストになりました");
                 }
                 // 配布の途中で送信元が抜けた場合は曲の選択を取り消す
                 if (id == m_SongOwner && m_Song.IsActive() && !m_SongComplete) {
@@ -402,9 +406,25 @@ namespace {
                 }
                 break;
             }
-            case Msg::StartRequest:
-                OnStartRequest(*player);
+            case Msg::LoadFailed: {
+                U32Value serial;
+                if (m_Room.Phase == RoomPhase::SongSelected && Decode(msg.Payload, serial) && serial.Value == m_Room.SongSerial) {
+                    player->State = PlayerState::Failed;
+                    Log(player->Name + " は曲を読み込めませんでした");
+                    m_Dirty = true;
+                }
                 break;
+            }
+            case Msg::StartRequest: {
+                U32Value nowait;
+                if (Decode(msg.Payload, nowait)) { OnStartRequest(*player, nowait.Value != 0); }
+                break;
+            }
+            case Msg::Kick: {
+                U32Value target;
+                if (player->IsHost && Decode(msg.Payload, target)) { OnKick(*player, target.Value); }
+                break;      // player はもう使えない (一覧が詰められている)
+            }
             case Msg::Hit:
                 OnHit(client, *player, msg.Payload);
                 break;
@@ -568,20 +588,31 @@ namespace {
             Log("曲データの受信が完了しました");
         }
 
-        void OnStartRequest(const PlayerInfo& player) {
-            if (!player.IsHost || m_Room.Phase != RoomPhase::SongSelected || !m_SongComplete) {
+        void OnKick(const PlayerInfo& host, uint32_t id) {
+            const auto client = std::ranges::find(m_Clients, id, &Client::Id);
+            if (id == 0 || id == host.Id || client == m_Clients.end()) {
                 return;
             }
-            if (!std::ranges::all_of(m_Room.Players, [](const PlayerInfo& p) { return p.State == PlayerState::Ready; })) {
+            client->Conn->CancelBulk();
+            Reject(*client, "ホストがあなたを退出させました");
+            client->CloseAt = Clock::now() + KickLinger;
+            client->Id = 0;
+            OnLeave(id, " をホストが退出させました");
+        }
+
+        void OnStartRequest(const PlayerInfo& player, bool nowait) {
+            if (!player.IsHost || !m_SongComplete || !m_Room.CanStart(nowait)) {
                 return;
             }
             m_Room.Phase = RoomPhase::Playing;
             for (auto& p : m_Room.Players) {
-                p.State = PlayerState::Playing;
+                if (p.State == PlayerState::Ready) { p.State = PlayerState::Playing; }
+                else if (p.State != PlayerState::Failed) { p.State = PlayerState::Skipped; }
                 p.Score = ScoreState();
             }
+            BroadcastRoom();        // 誰が演奏するかを、開始より先に伝える
             for (auto& client : m_Clients) {
-                if (client.Id != 0 && !client.CloseAt) {
+                if (const auto* p = m_Room.Find(client.Id); p != nullptr && p->InPlay() && !client.CloseAt) {
                     client.Conn->Send(Msg::Start, StartInfo{ StartDelayMs });
                 }
             }
@@ -599,17 +630,25 @@ namespace {
             }
             hit.PlayerId = client.Id;   // 送信元を偽装させない
             player.Score = hit.Score;
-            SendToGuests(client.Id, Msg::Hit, Encode(hit), false);
+            const auto relay = Encode(hit);
+            for (auto& other : m_Clients) {     // 演奏に入っていない人には送らない
+                if (const auto* p = m_Room.Find(other.Id); p != nullptr && p != &player && p->InPlay() && !other.CloseAt) { other.Conn->Send(Msg::Hit, relay); }
+            }
         }
 
         void CheckAllFinished() {
             if (m_Room.Phase != RoomPhase::Playing || m_Room.Players.empty()) {
                 return;
             }
-            if (std::ranges::all_of(m_Room.Players, [](const PlayerInfo& p) { return p.State == PlayerState::Finished; })) {
-                m_Room.Phase = RoomPhase::Result;
-                Log("全員の演奏が終了しました");
+            if (std::ranges::any_of(m_Room.Players, [](const PlayerInfo& p) { return p.State == PlayerState::Playing; })) {
+                return;
             }
+            if (std::ranges::none_of(m_Room.Players, &PlayerInfo::InPlay)) {
+                ReturnToLobby();        // 演奏していた人が全員抜けた
+                return;
+            }
+            m_Room.Phase = RoomPhase::Result;
+            Log("全員の演奏が終了しました");
         }
 
         void BroadcastRoom() {
@@ -649,6 +688,8 @@ namespace {
             case PlayerState::Ready: return "準備完了";
             case PlayerState::Playing: return "演奏中";
             case PlayerState::Finished: return "終了";
+            case PlayerState::Failed: return "読み込み失敗";
+            case PlayerState::Skipped: return "次の曲から参加";
             }
             return "?";
         }

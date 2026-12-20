@@ -94,6 +94,7 @@
     std::unordered_map<std::string, int64_t> LastPlayed;
     bool LastPlayedLoaded = false;
     void LoadLastPlayed();
+    void SaveLastPlayed();
     void RecordLastPlayed(const fs::path& chartpath);
 
     void DrawFilterPanel(const FontData& titlefont);

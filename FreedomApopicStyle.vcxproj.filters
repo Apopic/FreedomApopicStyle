@@ -213,6 +213,7 @@
     <ClInclude Include="Library\PreviewRoll.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\EditorLayout.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\JiroNumber.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="Library\SafeFile.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\ExMath.hpp">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>

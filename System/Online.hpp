@@ -41,9 +41,17 @@
         std::chrono::steady_clock::time_point LastPing{};
         std::vector<uint32_t> LaneIds;              // 演奏中のレーン番号 -> PlayerId (0 番は自分)
         bool FinishSent = false;
-        bool TransferMode = false;                  // ホスト移譲の相手を選んでいる
+        bool TransferMode = false;                  // メンバーの操作 (移譲・退出など) の相手を選んでいる
         int Cursor = 0;
+        uint32_t ActionTarget = 0;                  // 選んだ相手の PlayerId (0 なら選んでいる途中)
+        int ActionCursor = 0;
     } Online;
+
+    enum class MemberAction { Transfer, Kick, StartNow };
+    // 選んだ相手にできる操作
+    std::vector<std::pair<MemberAction, const char*>> OnlineMemberActions(uint32_t id) const;
+    // この曲は読み込めないことをルームに伝える (ほかの人を待たせない)
+    void OnlineSongFailed(uint32_t serial);
 
     std::vector<fasnet::Connection::Message> OnlineInbox;
 

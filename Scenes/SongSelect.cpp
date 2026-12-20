@@ -199,7 +199,7 @@ float Game::SongSelectContentOpacity() const {
 
 void Game::DrawCourseBestResult(int course, float y, float contentOpacity) {
     const auto& config = Skin.Base->SongSelect.Config;
-    const ScoreData best = ScoreDataLoad(BoxDatas[BoxDataIndex]->GetChart()->ChartPath.string(), course);
+    const ScoreData best = ScoreDataLoad(BoxDatas[BoxDataIndex]->GetChart()->ChartPath, course);
     const int elapsed = std::max(0, ((int)sys::Ticks()) - SongSelectResultStart) % 6400;
     const int phase = elapsed % 3200;
     const float opacity = std::clamp(std::min(phase / 240.0f, (3200 - phase) / 240.0f), 0.0f, 1.0f);

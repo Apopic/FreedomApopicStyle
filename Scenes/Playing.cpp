@@ -345,7 +345,7 @@ void Game::PlayingInit() {
         // 自分を 0 番レーンに、他のプレイヤーをルームの並び順で続ける
         Online.LaneIds.assign(1, Online.MyId);
         for (const auto& player : Online.Room.Players) {
-            if (player.Id != Online.MyId && Online.LaneIds.size() < fasnet::MaxPlayers) {
+            if (player.Id != Online.MyId && player.InPlay() && Online.LaneIds.size() < fasnet::MaxPlayers) {
                 Online.LaneIds.push_back(player.Id);
             }
         }

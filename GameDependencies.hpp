@@ -79,6 +79,7 @@
 #include "Library/SkinCatalog.hpp"
 #include "Library/EditorForms.hpp"
 #include "Library/EditorAutosave.hpp"
+#include "Library/SafeFile.hpp"
 #include "Library/ChartCheck.hpp"
 #include "Library/SongSort.hpp"
 #include "Library/GameClock.hpp"

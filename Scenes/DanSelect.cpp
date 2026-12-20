@@ -88,7 +88,7 @@ void Game::DanSelectDraw() {
         GraphData crown = skin.Image.Crown;
         crown.Pos.X += box.Pos.X-skin.Image.Box.Pos.X;
         crown.Pos.Y = titleY;
-        crown.Draw({},ScoreDataLoad(data.GetChart()->ChartPath.string(),(int)CourseType::Dan).Crown);
+        crown.Draw({},ScoreDataLoad(data.GetChart()->ChartPath,(int)CourseType::Dan).Crown);
         if (!selected || SongSelectOpenAmount <= .85f) { continue; }
         const auto lines = DanSelectDetails(*data.GetChart());
         const auto& font = skin.Font.SubTitle.Handle == -1 ? skin.Font.Title : skin.Font.SubTitle;

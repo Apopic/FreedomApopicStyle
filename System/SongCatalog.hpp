@@ -614,7 +614,7 @@
 
     // ---- 譜面キャッシュ ----
     // 譜面ファイルのサイズと更新日時が一致すればパースを省略する。形式を変えたら ChartCacheVersion を上げること。
-    static constexpr int ChartCacheVersion = 6;
+    static constexpr int ChartCacheVersion = 7;
 
     struct ChartScanItem {
         ChartData* Chart = nullptr;
@@ -640,6 +640,9 @@
     bool ChartReloadPending = false;
     std::chrono::steady_clock::time_point ChartWatchLast{};
     void EnumChart(const std::vector<std::string>& dir);
+    // 譜面の中身の番号 → 今の場所 (FavoriteKey)。場所の変わった譜面のリプレイを探すのにも使う
+    std::unordered_map<uint64_t, std::string> ChartKeyByHash;
+    void RelinkMovedCharts(const std::vector<std::pair<std::string, uint64_t>>& charts, const std::vector<std::pair<std::string, uint64_t>>& vanished);
     void ChartWatchUpdate();
     skincatalog::Watch SkinWatch;
     std::future<catalog::Snapshot> SkinWatchTask;

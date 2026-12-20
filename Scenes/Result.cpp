@@ -1,32 +1,122 @@
 ﻿#include "../Game.hpp"
 
-const json& Game::GetScoreCache() {
+// 2 つの記録を合わせる。コースごとにスコアの高い方を採り、王冠は良い方を残す
+static void MergeScoreRecord(json& into, const json& from) {
+    if (!from.is_object()) { return; }
+    if (!into.is_object()) { into = from; return; }
+    auto number = [](const json& record, const char* name) { const auto it = record.find(name); return it != record.end() && it->is_number() ? it->get<double>() : 0.0; };
+    for (const auto& [name, record] : from.items()) {
+        if (!record.is_object()) { if (!into.contains(name)) { into[name] = record; } continue; }
+        if (!into.contains(name) || !into[name].is_object()) { into[name] = record; continue; }
+        const int crown = (int)std::max(number(into[name], "Crown"), number(record, "Crown"));
+        if (number(record, "Score") > number(into[name], "Score")) { into[name] = record; }
+        into[name]["Crown"] = crown;
+    }
+}
+
+// scoredata.json: 譜面 (FavoriteKey) → { コース名: 記録, "Hash": 譜面の中身 }
+json& Game::GetScoreCache() {
     if (!IsScoreCacheLoaded) {
         IsScoreCacheLoaded = true;
         ScoreCache = json::object();
-        std::ifstream ifs(GetExecutablePath() / "scoredata.json", std::ios::binary);
-        if (ifs.is_open()) {
-            std::vector<uint8_t> bson_vec((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-            json data = json::from_bson(bson_vec, true, false);
-            if (data.is_object()) {
-                ScoreCache = std::move(data);
-            }
-        }
+        const json data = safefile::Read(GetExecutablePath() / "scoredata.json", [](const std::string& bytes) -> std::optional<json> {
+            json value = json::from_bson(bytes, true, false);
+            return value.is_object() ? std::optional<json>(std::move(value)) : std::nullopt;
+        }).value_or(json::object());
+        // 以前の版はゲームのフォルダを含む絶対パスで記録していた。ゲームごと移しても使えるよう、相対パスに直す
+        for (const auto& [key, record] : data.items()) { MergeScoreRecord(ScoreCache[FavoriteKey(U8ToPath(key))], record); }
     }
     return ScoreCache;
+}
+
+bool Game::WriteScoreCache() {
+    const std::vector<uint8_t> bson = json::to_bson(ScoreCache);
+    return safefile::Write(GetExecutablePath() / "scoredata.json", std::string_view(reinterpret_cast<const char*>(bson.data()), bson.size()));
+}
+
+// 無くなった譜面 (前回の一覧・記録にあるもの) と同じ中身の譜面が別の場所にあれば、移したものとみなして付け替える
+void Game::RelinkMovedCharts(const std::vector<std::pair<std::string, uint64_t>>& charts, const std::vector<std::pair<std::string, uint64_t>>& vanished) {
+    std::unordered_set<std::string> present;
+    std::unordered_map<uint64_t, std::vector<const std::string*>> byhash;
+    ChartKeyByHash.clear();
+    for (const auto& [key, hash] : charts) {
+        present.insert(key);
+        if (hash != 0) { byhash[hash].push_back(&key); ChartKeyByHash.try_emplace(hash, key); }
+    }
+    GetScoreCache();
+    std::map<std::string, uint64_t> gone;
+    for (const auto& [key, hash] : vanished) { if (!present.contains(key)) { gone[key] = hash; } }
+    for (const auto& [key, record] : ScoreCache.items()) {
+        if (present.contains(key) || !record.is_object()) { continue; }
+        uint64_t hash = 0;
+        if (const auto it = record.find("Hash"); it != record.end() && it->is_string()) { hash = std::strtoull(it->get<std::string>().c_str(), nullptr, 16); }
+        gone.try_emplace(key, hash);
+    }
+
+    auto name = [](const std::string& key) { return key.substr(key.find_last_of('/') + 1); };
+    auto find = [&](const std::string& key, uint64_t hash) -> std::string {
+        if (const auto it = byhash.find(hash); hash != 0 && it != byhash.end()) {
+            for (const auto* to : it->second) { if (name(*to) == name(key)) { return *to; } }
+            return *it->second.front();
+        }
+        // 中身の分からない古い記録: 別の場所にあったゲームのフォルダの続きと同じなら、ゲームごと移したとみなす
+        if (hash == 0 && U8ToPath(key).is_absolute()) {
+            for (size_t at = key.find('/'); at != std::string::npos; at = key.find('/', at + 1)) {
+                const std::string rest = key.substr(at + 1);
+                if (rest.find('/') != std::string::npos && present.contains(rest)) { return rest; }
+            }
+        }
+        return {};
+    };
+    bool scores = false, favorites = false, recent = false;
+    if (!FavoritesLoaded) { LoadFavorites(); }
+    if (!LastPlayedLoaded) { LoadLastPlayed(); }
+    for (const auto& [key, hash] : gone) {
+        const std::string to = find(key, hash);
+        if (to.empty()) { continue; }
+        // 元のファイルが残っている時 (コピーしただけ) と、外したドライブにある時は付け替えない
+        const fs::path path = GetExecutablePath() / U8ToPath(key);
+        std::error_code ec;
+        if (fs::exists(path, ec) || ec || (hash != 0 && !fs::exists(path.root_path(), ec))) { continue; }
+        if (ScoreCache.contains(key)) {
+            const json record = ScoreCache[key];
+            MergeScoreRecord(ScoreCache[to], record);
+            ScoreCache.erase(key);
+            scores = true;
+        }
+        if (Favorites.erase(key) > 0) { Favorites.insert(to); favorites = true; }
+        if (const auto it = LastPlayed.find(key); it != LastPlayed.end()) {
+            const int64_t time = it->second;
+            LastPlayed.erase(it);
+            auto& now = LastPlayed[to];
+            now = std::max(now, time);
+            recent = true;
+        }
+    }
+    // 次に移された時に見分けられるよう、今の中身を記録に残す
+    for (const auto& [key, hash] : charts) {
+        if (hash == 0 || !ScoreCache.contains(key) || !ScoreCache[key].is_object()) { continue; }
+        const std::string text = std::format("{:016x}", hash);
+        auto& saved = ScoreCache[key]["Hash"];
+        if (!saved.is_string() || saved.get<std::string>() != text) { saved = text; scores = true; }
+    }
+    if (scores) { WriteScoreCache(); }
+    if (favorites) { SaveFavorites(); }
+    if (recent) { SaveLastPlayed(); }
 }
 
 void Game::ScoreDataSave(uint64_t score, int crown, const JudgeData* result) {
     if (Editor.Testing) { return; }     // 譜面制作のテストプレイは記録しない
 
-    std::string ChartPath = Chart.OriginalData.ChartPath.string();
+    const std::string ChartPath = FavoriteKey(Chart.OriginalData.ChartPath);
     std::string CourseName = magic_enum::enum_name((CourseType)CourseIndex).data();
-    const ScoreData previous = ScoreDataLoad(ChartPath, numeric::Cast<int>(CourseIndex));
+    const ScoreData previous = ScoreDataLoad(Chart.OriginalData.ChartPath, numeric::Cast<int>(CourseIndex));
 
     GetScoreCache();
     // 壊れた記録 (オブジェクトでない値) があっても例外にしないよう、作り直してから書く
     if (!ScoreCache[ChartPath].is_object()) { ScoreCache[ChartPath] = json::object(); }
     if (!ScoreCache[ChartPath][CourseName].is_object()) { ScoreCache[ChartPath][CourseName] = json::object(); }
+    if (Replay.ChartHash != 0) { ScoreCache[ChartPath]["Hash"] = std::format("{:016x}", Replay.ChartHash); }
     ScoreCache[ChartPath][CourseName]["Score"] = score;
     ScoreCache[ChartPath][CourseName]["Crown"] = crown;
     auto& record = ScoreCache[ChartPath][CourseName];
@@ -42,18 +132,16 @@ void Game::ScoreDataSave(uint64_t score, int crown, const JudgeData* result) {
     }
     else if (score != previous.Score) { record["HasResult"] = false; }
 
-    std::vector<uint8_t> v_bson = json::to_bson(ScoreCache);
-    std::ofstream ofs(GetExecutablePath() / "scoredata.json", std::ios::binary);
-    ofs.write(reinterpret_cast<const char*>(v_bson.data()), v_bson.size());
+    if (!WriteScoreCache()) { ShowSelectMessage("記録を保存できませんでした (scoredata.json に書き込めません)"); }
 }
 
-auto Game::ScoreDataLoad(const std::string& chartpath, int courseindex) -> ScoreData {
+auto Game::ScoreDataLoad(const fs::path& chartpath, int courseindex) -> ScoreData {
 
     ScoreData Score;
     std::string CourseName = magic_enum::enum_name((CourseType)courseindex).data();
     const json& data = GetScoreCache();
 
-    auto chart = data.find(chartpath);
+    auto chart = data.find(FavoriteKey(chartpath));
     if (chart == data.end() || !chart->is_object()) {
         return Score;
     }
@@ -92,7 +180,7 @@ void Game::ResultEnd() {
     }
     // オートプレイ (途中で切り替えた場合も) とリプレイの結果は記録に残さない
     else if (Chart.AutoUsed || Config.AutoPlay || Replay.Playing) {}
-    else if (const ScoreData saved = ScoreDataLoad(Chart.OriginalData.ChartPath.string(), numeric::Cast<int>(CourseIndex));
+    else if (const ScoreData saved = ScoreDataLoad(Chart.OriginalData.ChartPath, numeric::Cast<int>(CourseIndex));
         Chart.Judge[0].Score > saved.Score || CrownIndex > saved.Crown || (!saved.HasResult && Chart.Judge[0].Score == saved.Score)) {
         // スコアと王冠はそれぞれ最高記録を残す (王冠だけ更新した場合も保存する)
         ScoreDataSave(std::max(Chart.Judge[0].Score, saved.Score), std::max(CrownIndex, saved.Crown), &Chart.Judge[0]);

@@ -162,6 +162,23 @@ void Game::OnlineStopPreview() {
     }
 }
 
+void Game::OnlineSongFailed(uint32_t serial) {
+    Online.FailedSerial = serial;
+    Online.Net.Send(fasnet::Msg::LoadFailed, fasnet::U32Value{ serial });
+    Online.Notice = "曲を読み込めなかったため、この曲の演奏には参加できません";
+    Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+}
+
+auto Game::OnlineMemberActions(uint32_t id) const -> std::vector<std::pair<MemberAction, const char*>> {
+    std::vector<std::pair<MemberAction, const char*>> actions;
+    if (id != Online.MyId) {
+        actions.push_back({ MemberAction::Transfer, "ホストを譲る" });
+        actions.push_back({ MemberAction::Kick, "退出させる" });
+    }
+    if (Online.Room.CanStart(true)) { actions.push_back({ MemberAction::StartNow, "準備できた人だけで始める" }); }
+    return actions;
+}
+
 void Game::OnlineWipeSong() {
     OnlineStopPreview();
     if (Online.Song) {
@@ -186,6 +203,7 @@ void Game::OnlineDisconnect() {
     Online.FinishSent = false;
     Online.TransferMode = false;
     Online.Cursor = 0;
+    Online.ActionTarget = 0;
     Online.RttMs = 0.0;
     Online.Status.clear();
     Online.Addresses.clear();
@@ -273,8 +291,7 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
     case Msg::Reject: {
         fasnet::Text reason;
         fasnet::Decode(msg.Payload, reason);
-        OnlineDisconnect();
-        Online.Status = "参加できませんでした: " + reason.Value;
+        OnlineLost(IsMulti ? reason.Value : "参加できませんでした: " + reason.Value);    // 参加した後に届くのは、ホストに退出させられた時
         break;
     }
     case Msg::RoomState: {
@@ -290,8 +307,8 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
         fasnet::SongInfo info;
         if (fasnet::Decode(msg.Payload, info)) {
             OnlineWipeSong();
-            Online.Incoming.Begin(info);
             Online.LoadedSerial = 0;
+            if (!Online.Incoming.Begin(info)) { OnlineSongFailed(info.Serial); }        // メモリが足りない
             Online.SongRequested = false;       // ほかの人の曲が選ばれた
         }
         break;
@@ -312,6 +329,7 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
             }
             else {
                 Online.Incoming.Clear();
+                OnlineSongFailed(serial.Value);
             }
         }
         break;

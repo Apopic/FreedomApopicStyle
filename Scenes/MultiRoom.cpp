@@ -203,6 +203,8 @@ void Game::MultiRoomDraw() {
         case fasnet::PlayerState::Ready: state = "準備完了"; color = gfx::Rgb(255, 255, 0); break;
         case fasnet::PlayerState::Playing: state = "演奏中"; color = gfx::Rgb(0, 255, 255); break;
         case fasnet::PlayerState::Finished: state = "終了"; color = gfx::Rgb(0, 255, 255); break;
+        case fasnet::PlayerState::Failed: state = "読み込み失敗"; color = gfx::Rgb(255, 140, 140); break;
+        case fasnet::PlayerState::Skipped: state = "次の曲から参加"; color = gfx::Rgb(160, 160, 160); break;
         }
         const std::string label = player.Name + "  [" + state + "]";     // 称号は待機室の箱には出さない (演奏画面・リザルトで表示)
         // 名前は箱の中で、ホストの王冠と重ならない幅に収める (長い名前・称号は省略する)
@@ -220,13 +222,22 @@ void Game::MultiRoomDraw() {
 
     // 操作説明と通信状況
     std::string help;
-    const bool allready = !room.Players.empty() && std::ranges::all_of(room.Players, [](const fasnet::PlayerInfo& p) { return p.State == fasnet::PlayerState::Ready; });
-    if (Online.TransferMode) {
-        help = "↑↓: 移譲先を選択  /  Enter: 決定  /  Esc: キャンセル";
+    const fasnet::PlayerInfo* target = Online.TransferMode ? room.Find(Online.ActionTarget) : nullptr;
+    if (target != nullptr) {
+        help = target->Name + ":";
+        const auto actions = OnlineMemberActions(target->Id);
+        for (size_t i = 0; i < actions.size(); ++i) {
+            help += (int)i == Online.ActionCursor ? std::string("  【") + actions[i].second + "】" : std::string("  ") + actions[i].second;
+        }
+        help += "  /  ←→: 選択  /  Enter: 決定  /  Esc: 戻る";
+    }
+    else if (Online.TransferMode) {
+        help = "↑↓: メンバーを選択  /  Enter: 操作を選ぶ (ホストを譲る・退出させる・待たずに始める)  /  Esc: キャンセル";
     }
     else if (IsHost()) {
-        help = allready && room.Phase == fasnet::RoomPhase::SongSelected ? "Enter: 演奏開始" : "Enter: 曲を選ぶ";
-        help += "  /  Tab: ホスト移譲  /  F1: 設定  /  Esc: 退出";
+        help = room.Phase == fasnet::RoomPhase::Playing ? "演奏が終わるのを待っています" : room.CanStart() ? "Enter: 演奏開始" : "Enter: 曲を選ぶ";
+        help += room.CanStart(true) && !room.CanStart() ? "  /  Tab: メンバーの操作 (待たずに始める)" : "  /  Tab: メンバーの操作";
+        help += "  /  F1: 設定  /  Esc: 退出";
     }
     else {
         help = "ホストの操作を待っています  /  F1: 設定  /  Esc: 退出";
@@ -266,7 +277,14 @@ void Game::MultiRoomDraw() {
 
 void Game::MultiRoomProc() {
 
+    if (Online.TransferMode && (!IsHost() || Online.Room.Phase == fasnet::RoomPhase::Playing)) { Online.TransferMode = false; }
+    if (!Online.TransferMode || !Online.Room.Find(Online.ActionTarget)) { Online.ActionTarget = 0; }
+
     auto BackInputProc = [&] {
+        if (Online.ActionTarget != 0) {
+            Online.ActionTarget = 0;
+            return;
+        }
         if (Online.TransferMode) {
             Online.TransferMode = false;
             return;
@@ -354,22 +372,36 @@ void Game::MultiRoomProc() {
 
     auto DonInputProc = [&] {
         if (Online.TransferMode) {
-            if (Online.Cursor >= 0 && Online.Cursor < (int)room.Players.size() && room.Players[Online.Cursor].Id != Online.MyId) {
-                Skin.Base->MultiRoom.SE.Don.Play();
-                Online.Net.Send(fasnet::Msg::TransferHost, fasnet::U32Value{ room.Players[Online.Cursor].Id });
+            Skin.Base->MultiRoom.SE.Don.Play();
+            if (Online.ActionTarget == 0) {
+                if (Online.Cursor < 0 || Online.Cursor >= (int)room.Players.size()) { return; }
+                const uint32_t id = room.Players[Online.Cursor].Id;
+                if (OnlineMemberActions(id).empty()) { return; }        // 自分を選んだ時、できることが無い
+                Online.ActionTarget = id;
+                Online.ActionCursor = 0;
+                return;
+            }
+            const auto actions = OnlineMemberActions(Online.ActionTarget);
+            if (Online.ActionCursor < (int)actions.size()) {
+                switch (actions[Online.ActionCursor].first) {
+                case MemberAction::Transfer: Online.Net.Send(fasnet::Msg::TransferHost, fasnet::U32Value{ Online.ActionTarget }); break;
+                case MemberAction::Kick: Online.Net.Send(fasnet::Msg::Kick, fasnet::U32Value{ Online.ActionTarget }); break;
+                case MemberAction::StartNow: Online.Net.Send(fasnet::Msg::StartRequest, fasnet::U32Value{ 1 }); break;
+                }
             }
             Online.TransferMode = false;
+            Online.ActionTarget = 0;
             return;
         }
         if (!IsHost() || room.Phase == fasnet::RoomPhase::Playing) {
             return;
         }
         Skin.Base->MultiRoom.SE.Don.Play();
-        const bool allready = std::ranges::all_of(room.Players, [](const fasnet::PlayerInfo& p) { return p.State == fasnet::PlayerState::Ready; });
-        if (room.Phase == fasnet::RoomPhase::SongSelected && allready) {
-            Online.Net.Send(fasnet::Msg::StartRequest);
+        if (room.CanStart()) {
+            Online.Net.Send(fasnet::Msg::StartRequest, fasnet::U32Value{ 0 });
         }
         else {
+            if (room.Phase == fasnet::RoomPhase::Result) { Online.Net.Send(fasnet::Msg::ReturnLobby); }     // 演奏に入らなかった人がホストになった時
             OnlineStopPreview();
             PrevScene = Scene::MultiRoom;
             NowScene = Scene::SongSelect;
@@ -381,6 +413,10 @@ void Game::MultiRoomProc() {
             return;
         }
         Skin.Base->MultiRoom.SE.Ka.Play();
+        if (Online.ActionTarget != 0) {
+            Online.ActionCursor = std::clamp(Online.ActionCursor + (direction ? 1 : -1), 0, std::max((int)OnlineMemberActions(Online.ActionTarget).size() - 1, 0));
+            return;
+        }
         Online.Cursor = std::clamp(Online.Cursor + (direction ? 1 : -1), 0, std::max((int)room.Players.size() - 1, 0));
         };
 
@@ -388,7 +424,11 @@ void Game::MultiRoomProc() {
         if (IsHost() && room.Players.size() >= 2 && room.Phase != fasnet::RoomPhase::Playing) {
             Skin.Base->MultiRoom.SE.Don.Play();
             Online.TransferMode = true;
-            Online.Cursor = 0;
+            Online.ActionTarget = 0;
+            // 始められない原因の人 → 自分以外の人 の順に、先に選んでおく
+            auto it = std::ranges::find_if(room.Players, [&](const auto& p) { return p.Id != Online.MyId && (p.State == fasnet::PlayerState::Loading || p.State == fasnet::PlayerState::Failed); });
+            if (it == room.Players.end()) { it = std::ranges::find_if(room.Players, [&](const auto& p) { return p.Id != Online.MyId; }); }
+            Online.Cursor = it != room.Players.end() ? (int)(it - room.Players.begin()) : 0;
         }
         };
 
@@ -406,6 +446,8 @@ void Game::MultiRoomProc() {
     Input::GetInstance().HitKeyesProcess(Config.KaInputRight, KeyState::Down, [&] { KaInputProc(true); }, Config.KeyHoldProcInterval);
     Input::GetInstance().HitKeyProcess(VK_UP, KeyState::Down, [&] { KaInputProc(false); }, Config.KeyHoldProcInterval);
     Input::GetInstance().HitKeyProcess(VK_DOWN, KeyState::Down, [&] { KaInputProc(true); }, Config.KeyHoldProcInterval);
+    Input::GetInstance().HitKeyProcess(VK_LEFT, KeyState::Down, [&] { KaInputProc(false); }, Config.KeyHoldProcInterval);
+    Input::GetInstance().HitKeyProcess(VK_RIGHT, KeyState::Down, [&] { KaInputProc(true); }, Config.KeyHoldProcInterval);
 
     Input::GetInstance().HitKeyesProcess(Config.DonInputLeft, KeyState::Down, DonInputProc);
     Input::GetInstance().HitKeyesProcess(Config.DonInputRight, KeyState::Down, DonInputProc);

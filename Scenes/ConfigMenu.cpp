@@ -465,7 +465,7 @@ void Game::BuildConfigItems() {
     const std::vector<ClearTarget> targets = {
         { "Clear: 譜面一覧", "譜面一覧のキャッシュ (chartcache.bin) を消して、譜面フォルダを読み直す", "譜面一覧のキャッシュを消して読み直しました", { "chartcache.bin" }, 1 },
         { "Clear: 一時ファイル", "ダウンロード・オフセット調整・テストプレイの一時ファイル (download / calibration / temp.tja) を消す", "一時ファイルを消しました", { "download", "calibration", "temp.tja" }, 0 },
-        { "Clear: 演奏の記録", "すべての譜面のスコアと王冠の記録 (scoredata.json) を消す (元に戻せません)", "演奏の記録を消しました", { "scoredata.json" }, 2 },
+        { "Clear: 演奏の記録", "すべての譜面のスコアと王冠の記録 (scoredata.json) を消す (元に戻せません)", "演奏の記録を消しました", { "scoredata.json", "scoredata.json.bak", "scoredata.json.broken" }, 2 },
     };
     for (const auto& t : targets) {
         ConfigItem it;

@@ -13,11 +13,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
+#include "SafeFile.hpp"
 
 namespace autosave {
     namespace fs = std::filesystem;
@@ -51,23 +47,6 @@ namespace autosave {
         }
         return folder / (std::format("{:016x}", hash) + ".autosave");
     }
-    // 書いた内容がディスクに届くまで待つ (直後に PC が落ちても、中身の無いファイルが残らないように)
-    inline bool WriteDurable(const fs::path& path, std::string_view bytes) {
-#ifdef _WIN32
-        std::FILE* file = nullptr;
-        if (_wfopen_s(&file, path.c_str(), L"wb") != 0) { file = nullptr; }
-#else
-        std::FILE* file = std::fopen(path.c_str(), "wb");
-#endif
-        if (!file) { return false; }
-        bool ok = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size() && std::fflush(file) == 0;
-#ifdef _WIN32
-        ok = ok && _commit(_fileno(file)) == 0;
-#else
-        ok = ok && fsync(fileno(file)) == 0;
-#endif
-        return std::fclose(file) == 0 && ok;
-    }
     inline bool Write(const fs::path& folder, const Entry& entry) {
         std::error_code ec;
         fs::create_directories(folder, ec);
@@ -76,7 +55,7 @@ namespace autosave {
         temp += ".tmp";
         const std::string head = std::format("path={}\nsaved={}\nsjis={}\ncourse={}\nmeasure={}\nlength={}\n\n",
             Utf8(Normalize(entry.Path)), entry.SavedAt, entry.Sjis ? 1 : 0, entry.Course, entry.Measure, entry.Text.size());
-        if (!WriteDurable(temp, head + entry.Text)) { fs::remove(temp, ec); return false; }
+        if (!safefile::WriteDurable(temp, head + entry.Text)) { fs::remove(temp, ec); return false; }
         fs::rename(temp, target, ec);
         if (ec) { std::error_code ignored; fs::remove(temp, ignored); return false; }
         return true;

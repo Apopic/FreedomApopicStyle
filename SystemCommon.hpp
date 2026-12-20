@@ -27,19 +27,19 @@ public:
 
     void Load() {
 
-        std::ifstream ifs(GetExecutablePath() / "config.json");
-
-        if (!ifs.is_open()) {
-            ifs.close();
+        const fs::path path = GetExecutablePath() / "config.json";
+        std::error_code ec;
+        if (!fs::exists(path, ec)) {
             FirstRun = true;
             Write();
-            ifs = std::ifstream(GetExecutablePath() / "config.json");
         }
 
-        json data = json::parse(ifs, nullptr, false);
-        ifs.close();
+        const json data = safefile::Read(path, [](const std::string& bytes) -> std::optional<json> {
+            json value = json::parse(bytes, nullptr, false);
+            return value.is_object() ? std::optional<json>(std::move(value)) : std::nullopt;
+        }).value_or(json());
 
-        if (data.is_discarded() || !data.is_object()) {
+        if (!data.is_object()) {
             BufferSize = std::max(BufferSize, MinBufferSize);
             FrameRate = std::clamp(FrameRate, 0, 1000);
 #ifndef __ANDROID__
@@ -217,8 +217,7 @@ public:
 #ifndef __ANDROID__
         UpdateKeyNames();
 #endif
-        std::ofstream ofs(GetExecutablePath() / "config.json");
-        ofs << data.dump(4, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";   // 正しくない UTF-8 があっても例外にしない
+        safefile::Write(GetExecutablePath() / "config.json", data.dump(4, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");   // 正しくない UTF-8 があっても例外にしない
     }
 
 #ifndef __ANDROID__

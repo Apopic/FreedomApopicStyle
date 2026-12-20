@@ -10,9 +10,10 @@
     json ScoreCache;
     bool IsScoreCacheLoaded = false;
 
-    const json& GetScoreCache();
+    json& GetScoreCache();
+    bool WriteScoreCache();
     void ScoreDataSave(uint64_t score, int crown, const JudgeData* result = nullptr);
-    ScoreData ScoreDataLoad(const std::string& chartpath, int courseindex);
+    ScoreData ScoreDataLoad(const fs::path& chartpath, int courseindex);
     void ResultEnd();
     void ResultDraw();
     void ResultProc();

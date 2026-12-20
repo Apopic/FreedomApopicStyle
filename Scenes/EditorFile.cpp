@@ -400,7 +400,7 @@ bool Game::EditorSave() {
     fs::path temp = Editor.Path;
     temp += ".tmp";
     // 保存したら自動保存を消すので、先にディスクへ確実に書き込む
-    if (!autosave::WriteDurable(temp, bytes)) {
+    if (!safefile::WriteDurable(temp, bytes)) {
         fs::remove(temp, ec);
         EditorMessage("保存できませんでした (書き込みできない場所か、空き容量がありません)");
         return false;

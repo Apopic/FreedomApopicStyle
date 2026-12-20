@@ -174,6 +174,7 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
     // State: 0 = キャッシュ利用, 1 = パース成功, 2 = パース失敗
     std::vector<std::string> keys(items.size());
     std::vector<char> state(items.size(), 0);
+    std::vector<uint64_t> hashes(items.size(), 0);      // 譜面の中身 (移した譜面を見分ける)
     std::vector<size_t> needparse;
     for (size_t i = 0; i < items.size(); ++i) {
         keys[i] = PathToU8(items[i].Chart->ChartPath);
@@ -182,6 +183,7 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
             && it->value("size", (uintmax_t)0) == items[i].Size
             && it->value("time", (int64_t)0) == items[i].WriteTime
             && it->contains("data") && items[i].Chart->FromCache((*it)["data"])) {
+            hashes[i] = it->value("hash", (uint64_t)0);
             continue;
         }
         needparse.push_back(i);
@@ -199,6 +201,7 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         try {
             *chart = ChartData();
             if (chart->Load(path)) {
+                if (TextLines text; text.Load(path)) { hashes[i] = replay::Hash(text.data); }
                 state[i] = 1;
                 return;
             }
@@ -211,6 +214,18 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
         item.Chart->FolderGenre = item.FolderGenre;
     }
 
+    // 場所や名前の変わった譜面に、記録・お気に入り・最近遊んだ日時を付け替える
+    {
+        std::vector<std::pair<std::string, uint64_t>> charts, vanished;
+        charts.reserve(items.size());
+        for (size_t i = 0; i < items.size(); ++i) { charts.push_back({ FavoriteKey(items[i].Chart->ChartPath), hashes[i] }); }
+        const std::unordered_set<std::string> now(keys.begin(), keys.end());
+        for (const auto& [key, entry] : cached.items()) {
+            if (!now.contains(key) && entry.is_object()) { vanished.push_back({ FavoriteKey(U8ToPath(key)), entry.value("hash", (uint64_t)0) }); }
+        }
+        RelinkMovedCharts(charts, vanished);
+    }
+
     // 今回見つかった譜面だけでキャッシュを作り直す (削除された譜面のエントリは消える)
     if (!needparse.empty() || cached.size() != items.size()) {
         json newcharts = json::object();
@@ -219,7 +234,7 @@ void Game::EnumChart(const std::vector<std::string>& dir) {
                 newcharts[keys[i]] = cached.at(keys[i]);
             }
             else if (state[i] == 1) {
-                newcharts[keys[i]] = { { "size", items[i].Size }, { "time", items[i].WriteTime }, { "data", items[i].Chart->ToCache() } };
+                newcharts[keys[i]] = { { "size", items[i].Size }, { "time", items[i].WriteTime }, { "hash", hashes[i] }, { "data", items[i].Chart->ToCache() } };
             }
             // 読み込みに失敗した譜面はキャッシュせず、次回も読み直す
         }
@@ -508,11 +523,10 @@ std::string Game::FavoriteKey(const fs::path& chartpath) {
 void Game::LoadFavorites() {
     FavoritesLoaded = true;
     Favorites.clear();
-    std::ifstream ifs(GetExecutablePath() / "favorites.json");
-    if (!ifs.is_open()) {
-        return;
-    }
-    const json data = json::parse(ifs, nullptr, false);
+    const json data = safefile::Read(GetExecutablePath() / "favorites.json", [](const std::string& bytes) -> std::optional<json> {
+        json value = json::parse(bytes, nullptr, false);
+        return value.is_object() ? std::optional<json>(std::move(value)) : std::nullopt;
+    }).value_or(json());
     if (data.is_object() && data.contains("charts") && data["charts"].is_array()) {
         for (const auto& item : data["charts"]) {
             if (item.is_string()) { Favorites.insert(item.get<std::string>()); }
@@ -524,8 +538,7 @@ void Game::SaveFavorites() {
     std::vector<std::string> list(Favorites.begin(), Favorites.end());
     std::ranges::sort(list);
     const json data = { { "version", 1 }, { "charts", list } };
-    std::ofstream ofs(GetExecutablePath() / "favorites.json");
-    ofs << data.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
+    safefile::Write(GetExecutablePath() / "favorites.json", data.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
 }
 
 bool Game::IsFavorite(const ChartData& chart) const {

@@ -223,15 +223,13 @@ std::optional<double> Game::SortKey(const ChartData& chart, songsort::Order orde
     case ClearAsc: case ClearDesc: {
         const bool level = order == LevelAsc || order == LevelDesc;
         std::optional<double> best;
-        std::string path;
         for (int i = 0; i < (int)CourseType::Count; ++i) {
             if (!chart.Courses[i].IsPlayable || (Filter.Course >= 0 && Filter.Course != i)) { continue; }
             double value = 0;
             if (level) { value = (double)chart.Courses[i].Level; }
             else {
                 // 記録なし (-1) → クリアしていない (0) → 王冠の順
-                if (path.empty()) { path = chart.ChartPath.string(); }
-                const ScoreData score = ScoreDataLoad(path, i);
+                const ScoreData score = ScoreDataLoad(chart.ChartPath, i);
                 value = score.Crown > 0 ? score.Crown : score.Score > 0 || score.HasResult ? 0 : -1;
             }
             best = best ? std::max(*best, value) : value;
@@ -288,9 +286,10 @@ void Game::CycleSongSort() {
 void Game::LoadLastPlayed() {
     LastPlayedLoaded = true;
     LastPlayed.clear();
-    std::ifstream ifs(GetExecutablePath() / "recent.json");
-    if (!ifs.is_open()) { return; }
-    const json data = json::parse(ifs, nullptr, false);
+    const json data = safefile::Read(GetExecutablePath() / "recent.json", [](const std::string& bytes) -> std::optional<json> {
+        json value = json::parse(bytes, nullptr, false);
+        return value.is_object() ? std::optional<json>(std::move(value)) : std::nullopt;
+    }).value_or(json());
     if (!data.is_object() || !data.contains("charts") || !data["charts"].is_object()) { return; }
     for (const auto& [key, time] : data["charts"].items()) {
         if (time.is_number_integer()) { LastPlayed[key] = time.get<int64_t>(); }
@@ -300,11 +299,14 @@ void Game::LoadLastPlayed() {
 void Game::RecordLastPlayed(const fs::path& chartpath) {
     if (!LastPlayedLoaded) { LoadLastPlayed(); }
     LastPlayed[FavoriteKey(chartpath)] = (int64_t)std::time(nullptr);
+    SaveLastPlayed();
+}
+
+void Game::SaveLastPlayed() {
     json charts = json::object();
     for (const auto& [key, time] : LastPlayed) { charts[key] = time; }
     const json data = { { "version", 1 }, { "charts", std::move(charts) } };
-    std::ofstream ofs(GetExecutablePath() / "recent.json");
-    ofs << data.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) << "\n";
+    safefile::Write(GetExecutablePath() / "recent.json", data.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n");
 }
 
 void Game::DrawFilterPanel(const FontData& titlefont) {

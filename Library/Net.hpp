@@ -41,7 +41,7 @@
 
 namespace fasnet {
 
-    inline constexpr uint32_t ProtocolVersion = 6;
+    inline constexpr uint32_t ProtocolVersion = 7;
     inline constexpr uint32_t HandshakeMagic = 0x33484146;          // "FAH3"
     inline constexpr uint32_t FrameMagic = 0x33534146;              // "FAS3"
     inline constexpr uint32_t MaxFrameSize = 1024 * 1024;           // 暗号化フレーム 1 つの上限
@@ -66,7 +66,7 @@ namespace fasnet {
         SongChunk,      // C->S  SongChunk / S->C SongChunk
         SongEnd,        // C->S  U32Value / S->C U32Value (SongSerial)
         Ready,          // C->S  U32Value (読み込みを終えた曲の SongSerial。0 は未完了)
-        StartRequest,   // C->S  なし (ホストのみ。全員 Ready の時だけ受理)
+        StartRequest,   // C->S  U32Value (ホストのみ。0: 読み込み中の人がいれば始めない  1: 待たずに始める)
         Start,          // S->C  StartInfo
         Hit,            // C->S  HitEvent / S->C HitEvent (他プレイヤーへ転送)
         Finish,         // C->S  ScoreState (演奏終了)
@@ -74,6 +74,8 @@ namespace fasnet {
         TransferHost,   // C->S  u32 (新しいホストの PlayerId)
         SetName,        // C->S  Text
         SetTitle,       // C->S  Text (称号。空なら表示しない)
+        LoadFailed,     // C->S  U32Value (読み込めなかった曲の SongSerial)
+        Kick,           // C->S  U32Value (ホストのみ。退出させる PlayerId)
     };
 
     enum class PlayerState : uint8_t {
@@ -82,6 +84,8 @@ namespace fasnet {
         Ready,      // 読み込み完了
         Playing,    // 演奏中
         Finished,   // 演奏終了
+        Failed,     // 曲を読み込めなかった (この曲の演奏には入らない)
+        Skipped,    // 読み込みを待たずに始まった (この曲の演奏には入らない)
     };
 
     enum class RoomPhase : uint8_t {
@@ -337,6 +341,8 @@ namespace fasnet {
         PlayerState State = PlayerState::Lobby;
         ScoreState Score;
 
+        bool InPlay() const { return State == PlayerState::Playing || State == PlayerState::Finished; }
+
         void Write(Writer& w) const {
             w.Put(Id).Str(Name).Str(Title).Put<uint8_t>(IsHost).Put(State);
             Score.Write(w);
@@ -347,7 +353,7 @@ namespace fasnet {
             Title = r.Str(MaxNameLength);
             IsHost = r.Get<uint8_t>() != 0;
             State = r.Get<PlayerState>();
-            if (State > PlayerState::Finished) { r.Fail(); }
+            if (State > PlayerState::Skipped) { r.Fail(); }
             Score.Read(r);
         }
     };
@@ -361,6 +367,13 @@ namespace fasnet {
         uint64_t Level = 0;
         double SongSpeed = 1.0;
         std::vector<PlayerInfo> Players;
+
+        // ホストの準備ができていて、読み込めなかった人のほかは全員そろっている。nowait: 読み込み中の人も待たない
+        bool CanStart(bool nowait = false) const {
+            return Phase == RoomPhase::SongSelected && std::ranges::all_of(Players, [&](const PlayerInfo& p) {
+                return p.State == PlayerState::Ready || (!p.IsHost && (nowait || p.State == PlayerState::Failed));
+                });
+        }
 
         const PlayerInfo* Find(uint32_t id) const {
             auto it = std::ranges::find(Players, id, &PlayerInfo::Id);

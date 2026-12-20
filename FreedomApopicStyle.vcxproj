@@ -165,6 +165,7 @@
     <ClInclude Include="Library\NumericCast.hpp" />
     <ClInclude Include="Library\EditorLayout.hpp" />
     <ClInclude Include="Library\JiroNumber.hpp" />
+    <ClInclude Include="Library\SafeFile.hpp" />
     <ClInclude Include="Library\PreviewRoll.hpp" />
     <ClInclude Include="Library\ExString.hpp" />
     <ClInclude Include="Library\Input.hpp" />

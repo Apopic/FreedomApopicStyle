@@ -68,6 +68,10 @@ void Game::ReplayStart(const fs::path& path, bool exporting) {
     if (!data) { Replay.Message = "リプレイを読めません (壊れているか、別の版のファイルです)"; return; }
     std::error_code ec;
     if (!fs::is_regular_file(GetExecutablePath() / U8ToPath(data->Info.Chart), ec)) {
+        // 譜面を移した時は、同じ中身の譜面を使う
+        if (const auto it = ChartKeyByHash.find(data->Info.ChartHash); it != ChartKeyByHash.end()) { data->Info.Chart = it->second; }
+    }
+    if (!fs::is_regular_file(GetExecutablePath() / U8ToPath(data->Info.Chart), ec)) {
         Replay.Message = "譜面が見つかりません: " + data->Info.Chart;
         return;
     }
@@ -179,7 +183,12 @@ void Game::ReplayPanelOpen(const std::string& chartkey) {
 
 void Game::ReplayPanelReload() {
     Replay.List = replay::List(ReplayDirectory());
-    if (Replay.OnlyChart) { std::erase_if(Replay.List, [&](const replay::Entry& e) { return e.Info.Chart != Replay.ChartKey; }); }
+    if (Replay.OnlyChart) { std::erase_if(Replay.List, [&](const replay::Entry& e) {
+        if (e.Info.Chart == Replay.ChartKey) { return false; }
+        const auto it = ChartKeyByHash.find(e.Info.ChartHash);      // 記録した後に譜面を移した
+        std::error_code ec;
+        return it == ChartKeyByHash.end() || it->second != Replay.ChartKey || fs::exists(GetExecutablePath() / U8ToPath(e.Info.Chart), ec);
+        }); }
     Replay.ConfirmDelete = false;
     Replay.Selected = std::clamp(Replay.Selected, 0, std::max(0, (int)Replay.List.size() - 1));
 }
