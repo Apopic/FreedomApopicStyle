@@ -974,10 +974,11 @@ RollType = '\0'
             info.CourseIndex = (int32_t)CourseIndex;
             info.Level = LoadData.Courses[CourseIndex].Level;
             info.SongSpeed = Config.SongSpeed;
-            info.Title = LoadData.Title;
-            info.Subtitle = LoadData.Subtitle;
+            info.Title = fasnet::SanitizeText(LoadData.Title, fasnet::MaxTextLength);         // 長すぎるとサーバーが受け付けない
+            info.Subtitle = fasnet::SanitizeText(LoadData.Subtitle, fasnet::MaxTextLength);
             info.ChartSize = (uint32_t)chartbytes.size();
             info.AudioSize = (uint32_t)audiobytes.size();
+            Online.Net.CancelBulk();        // 前に選んだ曲をまだ送っている時は、その残りを送らない
             Online.Net.Send(fasnet::Msg::SongBegin, info);
             for (auto& chunk : fasnet::EncodeSongChunks(0, chartbytes, audiobytes)) {
                 Online.Net.Send(fasnet::Msg::SongChunk, std::move(chunk), true);
@@ -986,6 +987,7 @@ RollType = '\0'
             fasnet::crypto::SecureZero(chartbytes);
             fasnet::crypto::SecureZero(audiobytes);
             Online.SongRequested = true;
+            Online.RequestedAfter = Online.Room.SongSerial;
             Online.LoadedSerial = 0;
         }
         else {

@@ -12,8 +12,10 @@
 // 通信はすべて暗号化され (Library/Net.hpp)、配布される譜面・音源はメモリ上だけで扱いディスクには書き込まない。
 
 #include "../Library/Net.hpp"
+#include "resource.h"
 #include <deque>
 #include <format>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -36,6 +38,8 @@ namespace {
     constexpr auto HelloTimeout = std::chrono::seconds(10);
     constexpr auto RejectLinger = std::chrono::milliseconds(500);
     constexpr auto PublishInterval = std::chrono::milliseconds(500);
+    constexpr auto PollInterval = std::chrono::milliseconds(10);    // 新しい接続を確かめる間隔 (メッセージは届いたらすぐ処理する)
+    constexpr size_t MaxConnections = 16;       // 参加前の接続も含めた上限 (接続だけを大量に開かれてもスレッドを増やさない)
     constexpr size_t MaxLogs = 200;
 
     // ------------------------------------------------------------ 文字コード
@@ -135,7 +139,7 @@ namespace {
             const auto* addr = reinterpret_cast<const sockaddr_in*>(p->ai_addr);
             std::array<uint8_t, 4> ip{};
             std::memcpy(ip.data(), &addr->sin_addr, 4);
-            if (ip[0] != 127 && std::ranges::find(out, ip) == out.end()) {
+            if (ip[0] != 127 && !(ip[0] == 169 && ip[1] == 254) && std::ranges::find(out, ip) == out.end()) {
                 out.push_back(ip);
             }
         }
@@ -145,10 +149,6 @@ namespace {
 
     std::string IpText(const std::array<uint8_t, 4>& ip) {
         return std::format("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
-    }
-    // ルーターの内側のアドレス (192.168.x.x / 10.x.x.x / 172.16～31.x.x)
-    bool IsPrivateIp(const std::array<uint8_t, 4>& ip) {
-        return ip[0] == 10 || (ip[0] == 192 && ip[1] == 168) || (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31);
     }
 
     class Server {
@@ -171,25 +171,33 @@ namespace {
         void Run() {
             std::vector<Connection::Message> messages;
             while (!m_Stop.load()) {
-                AcceptClients();
+                // メモリ不足などで失敗しても、サーバーごと落とさずに続ける
+                try {
+                    AcceptClients();
 
-                for (auto& client : m_Clients) {
-                    client.Conn->Poll(messages);
-                    for (auto& msg : messages) {
-                        Handle(client, msg);
+                    for (auto& client : m_Clients) {
+                        client.Conn->Poll(messages);
+                        for (auto& msg : messages) {
+                            Handle(client, msg);
+                        }
                     }
+
+                    RemoveClosedClients();
+
+                    if (m_Dirty) {
+                        BroadcastRoom();
+                        m_Dirty = false;
+                        m_PublishDirty = true;
+                    }
+                    Publish(false);
+                } catch (const std::exception& e) {
+                    try { Log(std::string("エラー: ") + e.what()); } catch (...) {}
                 }
 
-                RemoveClosedClients();
-
-                if (m_Dirty) {
-                    BroadcastRoom();
-                    m_Dirty = false;
-                    m_PublishDirty = true;
-                }
-                Publish(false);
-
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                // 届いたらすぐに起きる (sleep では Windows のタイマーの粗さで最大 16ms ほど転送が遅れる)
+                std::unique_lock lock(m_WakeMutex);
+                m_WakeCv.wait_for(lock, PollInterval, [this] { return m_Wake; });
+                m_Wake = false;
             }
             for (auto& client : m_Clients) {
                 client.Conn->Close();
@@ -235,10 +243,20 @@ namespace {
 
         void AcceptClients() {
             while (auto sock = m_Listener.Accept()) {
+                if (m_Clients.size() >= MaxConnections) {
+                    continue;       // sock を破棄して切断する
+                }
                 Client client;
                 client.Conn = std::make_unique<Connection>();
                 SessionConfig config;
                 config.IsServer = true;
+                config.OnEvent = [this] {
+                    {
+                        std::lock_guard lock(m_WakeMutex);
+                        m_Wake = true;
+                    }
+                    m_WakeCv.notify_one();
+                };
                 client.Conn->Start(NetSocket(std::move(*sock)), config);
                 m_Clients.push_back(std::move(client));
             }
@@ -339,7 +357,9 @@ namespace {
 
             switch (msg.Type) {
             case Msg::Ping:
-                client.Conn->Send(Msg::Pong, msg.Payload);
+                if (msg.Payload.size() == sizeof(uint64_t)) {
+                    client.Conn->Send(Msg::Pong, msg.Payload);
+                }
                 break;
             case Msg::SetName: {
                 Text text;
@@ -390,7 +410,7 @@ namespace {
                 break;
             case Msg::Finish: {
                 ScoreState score;
-                if (m_Room.Phase == RoomPhase::Playing && Decode(msg.Payload, score)) {
+                if (m_Room.Phase == RoomPhase::Playing && player->State == PlayerState::Playing && Decode(msg.Payload, score)) {
                     player->Score = score;
                     player->State = PlayerState::Finished;
                     CheckAllFinished();
@@ -489,7 +509,11 @@ namespace {
             info.Subtitle = SanitizeText(info.Subtitle, MaxTextLength);
 
             ClearSong();
-            m_Song.Begin(info);
+            if (!m_Song.Begin(info)) {
+                Log("メモリが足りないため曲を配布できません");
+                ReturnToLobby();
+                return;
+            }
             m_SongOwner = client.Id;
 
             m_Room.Phase = RoomPhase::SongSelected;
@@ -504,6 +528,9 @@ namespace {
                 p.Score = ScoreState();
             }
 
+            for (auto& other : m_Clients) {
+                other.Conn->CancelBulk();       // 前の曲の残りは要らない
+            }
             SendToGuests(client.Id, Msg::SongBegin, Encode(info), false);
             Log(std::format("{} が曲を選択しました: {} ({:.1f} MB)", player.Name, info.Title, (info.ChartSize + (double)info.AudioSize) / (1024.0 * 1024.0)));
             m_Dirty = true;
@@ -524,8 +551,7 @@ namespace {
                 return;
             }
             SendToGuests(client.Id, Msg::SongChunk, Encode(chunk), true);
-            crypto::SecureZero(chunk.Data);
-            m_PublishDirty = true;
+            crypto::SecureZero(chunk.Data);     // 進み具合の表示は Publish の間隔で更新する
         }
 
         void OnSongEnd(Client& client) {
@@ -564,7 +590,7 @@ namespace {
         }
 
         void OnHit(Client& client, PlayerInfo& player, const std::vector<uint8_t>& payload) {
-            if (m_Room.Phase != RoomPhase::Playing) {
+            if (m_Room.Phase != RoomPhase::Playing || player.State != PlayerState::Playing) {
                 return;
             }
             HitEvent hit;
@@ -598,8 +624,9 @@ namespace {
         // ------------------------------------------------------------ 画面へ渡す状態
 
         void Log(const std::string& text) {
-            const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-            m_Logs.push_back(std::format("[{:%H:%M:%S}] {}", std::chrono::zoned_time{ std::chrono::current_zone(), now }, text));
+            SYSTEMTIME now{};
+            GetLocalTime(&now);
+            m_Logs.push_back(std::format("[{:02}:{:02}:{:02}] {}", now.wHour, now.wMinute, now.wSecond, text));
             while (m_Logs.size() > MaxLogs) {
                 m_Logs.pop_front();
             }
@@ -674,6 +701,10 @@ namespace {
         bool m_Dirty = false;
         std::atomic_bool m_Stop = false;
 
+        std::mutex m_WakeMutex;             // 受信スレッドがサーバーのスレッドを起こす
+        std::condition_variable m_WakeCv;
+        bool m_Wake = false;
+
         std::deque<std::string> m_Logs;
         bool m_PublishDirty = true;
         Clock::time_point m_StartedAt = Clock::now();
@@ -699,6 +730,9 @@ namespace {
         uint64_t ShownSerial = 0;
         bool WasRunning = false;
         std::wstring LastError;
+        std::wstring Notice;                // 「コピーしました」など、しばらく出すお知らせ
+        Clock::time_point NoticeUntil{};
+        std::map<int, std::vector<std::string>> Lists;      // 一覧に表示中の内容
         Snapshot Shown;
         HANDLE Parent = nullptr;            // --parent のプロセス
         bool ParentGone = false;
@@ -723,6 +757,9 @@ namespace {
 
     // 内容が変わった時だけ一覧を作り直す (選択位置を保つ。ログは末尾へスクロール)
     void SetList(int id, const std::vector<std::string>& items, bool scrolltoend) {
+        auto& shown = g.Lists[id];
+        if (shown == items) { return; }     // 同じ内容で作り直すと、ちらつき・スクロール位置が戻る
+        shown = items;
         HWND list = Ctrl(id);
         const int sel = (int)SendMessageW(list, LB_GETCURSEL, 0, 0);
         SendMessageW(list, WM_SETREDRAW, FALSE, 0);
@@ -741,13 +778,14 @@ namespace {
     }
 
     void UpdateFont() {
-        if (g.Font) { DeleteObject(g.Font); }
+        const HFONT old = g.Font;
         NONCLIENTMETRICSW ncm{ sizeof(ncm) };
         SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, g.Dpi);
         g.Font = CreateFontIndirectW(&ncm.lfMessageFont);
         for (HWND child = GetWindow(g.Window, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
             SendMessageW(child, WM_SETFONT, (WPARAM)g.Font, TRUE);
         }
+        if (old) { DeleteObject(old); }     // 使われなくなってから消す
     }
 
     void Layout() {
@@ -869,7 +907,8 @@ namespace {
             status = L"停止中  (「開始」で待ち受けを始めます)";
         }
         SetText(IdStatus, status);
-        SetText(IdHint, running && !g.Shown.HasPublic
+        SetText(IdHint, Clock::now() < g.NoticeUntil ? g.Notice
+            : running && !g.Shown.HasPublic
             ? L"インターネットから参加してもらう時は、ルーターでポートを開放して外部アドレスを入れてください"
             : L"接続先を選んで「コピー」し、参加する人に伝えてください (ゲームのオンライン画面で入力します)");
         SetText(IdStartStop, running ? L"停止" : L"開始");
@@ -894,7 +933,15 @@ namespace {
         int sel = (int)SendMessageW(Ctrl(IdCodes), LB_GETCURSEL, 0, 0);
         if (sel < 0 || sel >= (int)g.Shown.Addresses.size()) { sel = 0; }
         const std::wstring code = Widen(g.Shown.Addresses[sel].Text());
-        if (!OpenClipboard(g.Window)) { return; }
+        auto notice = [](const std::wstring& text) {
+            g.Notice = text;
+            g.NoticeUntil = Clock::now() + std::chrono::seconds(4);
+            SetText(IdHint, text);
+        };
+        if (!OpenClipboard(g.Window)) {
+            notice(L"コピーできませんでした (ほかのプログラムがクリップボードを使用中です)");
+            return;
+        }
         EmptyClipboard();
         const size_t bytes = (code.size() + 1) * sizeof(wchar_t);
         if (HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
@@ -909,7 +956,7 @@ namespace {
         }
         CloseClipboard();
         g.LastError.clear();
-        SetText(IdHint, L"接続先をコピーしました: " + code);
+        notice(L"接続先をコピーしました: " + code);
     }
 
     LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1039,7 +1086,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_SERVER));
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_SERVER), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
     wc.lpszClassName = L"FASMultiServer";
     RegisterClassExW(&wc);
 

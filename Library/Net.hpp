@@ -1,6 +1,6 @@
 ﻿#pragma once
 // FreedomApopicStyle オンラインプレイ用の通信プロトコル。
-// ゲーム本体と MultiServer の両方から使うため、DxLib には依存しないこと。
+// ゲーム本体 (Windows / Android) と MultiServer の両方から使うため、描画・音声などには依存しないこと。
 //
 // ■ 接続の流れ
 //   1. 鍵交換 (平文):  ClientHello / ServerHello で X25519 の公開鍵とノンスを交換する
@@ -19,7 +19,7 @@
 #include "NetCrypto.hpp"
 #ifndef _WIN32
 #include <netinet/in.h>
-#include <netinet/tcp.h>      // TCP_NODELAY
+#include <netinet/tcp.h>      // TCP_NODELAY / TCP_KEEP*
 #endif
 #include <algorithm>
 #include <array>
@@ -28,9 +28,11 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -460,9 +462,15 @@ namespace fasnet {
 
         bool Begin(const SongInfo& info) {
             Clear();
+            try {
+                m_Chart.reserve(info.ChartSize);
+                m_Audio.reserve(info.AudioSize);
+            } catch (const std::exception&) {
+                m_Chart = {};
+                m_Audio = {};
+                return false;       // メモリが足りない
+            }
             m_Info = info;
-            m_Chart.reserve(info.ChartSize);
-            m_Audio.reserve(info.AudioSize);
             m_Active = true;
             return true;
         }
@@ -579,12 +587,26 @@ namespace fasnet {
 
     struct SessionConfig {
         bool IsServer = false;
+        std::function<void()> OnEvent;      // メッセージを受信した時・切断された時に受信スレッドから呼ぶ (待っているスレッドを起こす)
     };
 
     class NetSocket : public TCPSocket {
     public:
         NetSocket() = default;
         explicit NetSocket(TCPSocket&& sock) : TCPSocket(std::move(sock)) {}
+        NetSocket(NetSocket&&) noexcept = default;
+        // TCPSocket の代入は元のソケットを閉じないため、先に閉じる (閉じないと接続のたびにソケットが 1 つ漏れる)
+        NetSocket& operator=(NetSocket&& other) noexcept {
+            if (this != &other) {
+                this->Close();
+                TCPSocket::operator=(std::move(other));
+                m_Send = other.m_Send;
+                m_Recv = other.m_Recv;
+                m_SendSeq = other.m_SendSeq;
+                m_RecvSeq = other.m_RecvSeq;
+            }
+            return *this;
+        }
 
         // フレームを細かく送るため、Nagle を無効にしないと遅延 ACK と合わさって大きく遅れる
         bool SetNoDelay() {
@@ -595,10 +617,22 @@ namespace fasnet {
 #endif
             return setsockopt(this->sock(), IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&flag), sizeof(flag)) == 0;
         }
+        // 電源断や回線の切断で相手が黙って消えた時に、約 20 秒で切断を検出する (検出しないとルームに残り続け、演奏が終わらない)
+        void SetKeepAlive() {
+            auto set = [this](int level, int name, int value) {
+                setsockopt(this->sock(), level, name, reinterpret_cast<const char*>(&value), sizeof(value));
+            };
+            set(SOL_SOCKET, SO_KEEPALIVE, 1);
+            set(IPPROTO_TCP, TCP_KEEPIDLE, 10);
+            set(IPPROTO_TCP, TCP_KEEPINTVL, 2);
+            set(IPPROTO_TCP, TCP_KEEPCNT, 5);
+        }
         // ブロック中の送受信を別スレッドから解除する
         void Shutdown() {
 #ifdef _WIN32
             shutdown(this->sock(), SD_BOTH);
+            // Windows では shutdown だけだと待っている recv が解除されず、相手が黙っていると 2 分ほど止まる
+            CancelIoEx(reinterpret_cast<HANDLE>(this->sock()), nullptr);
 #else
             shutdown(this->sock(), SHUT_RDWR);
 #endif
@@ -702,15 +736,17 @@ namespace fasnet {
             Close();
             m_Sock = std::move(sock);
             m_Sock.SetNoDelay();
+            m_Sock.SetKeepAlive();
             m_Config = std::move(config);
             m_Closing = false;
             m_Alive = true;
             m_Secured = false;
+            m_HandshakeDone = false;    // 前の接続の値が残っていると、つなぎ直した時に送信スレッドが鍵交換の前に終わってしまう
             m_Started = true;
             auto failed = [this] {
-                m_Alive = false;
                 m_Sock.Shutdown();
-                m_SendCv.notify_all();
+                Wake(m_Alive, false);
+                Notify();
             };
             try {
                 m_RecvThread = std::thread([this, failed] { try { RecvLoop(); } catch (...) { failed(); } });
@@ -744,6 +780,17 @@ namespace fasnet {
             Send(type, Encode(data));
         }
 
+        // まだ送っていない楽曲データを取り消す。SongBegin は楽曲データより先に送られるので、
+        // 選び直す前に呼ばないと、前の曲の残りが新しい曲のデータとして届いてしまう
+        void CancelBulk() {
+            std::lock_guard<std::mutex> lock(m_SendMutex);
+            for (auto& msg : m_BulkQueue) {
+                m_BulkBytes -= std::min(m_BulkBytes, msg.Payload.size());
+                crypto::SecureZero(msg.Payload);
+            }
+            m_BulkQueue.clear();
+        }
+
         // 受信済みのメッセージをすべて取り出す (out は上書き)
         void Poll(std::vector<Message>& out) {
             out.clear();
@@ -759,9 +806,8 @@ namespace fasnet {
 
         void Close() {
             if (!m_Started) { return; }
-            m_Closing = true;
+            Wake(m_Closing, true);
             m_Sock.Shutdown();
-            m_SendCv.notify_all();
             if (m_RecvThread.joinable()) { m_RecvThread.join(); }
             if (m_SendThread.joinable()) { m_SendThread.join(); }
             m_Sock.Close();
@@ -781,6 +827,18 @@ namespace fasnet {
         }
 
     private:
+        // 送信スレッドの待つ条件を変えて起こす。ロックの中で変えないと、待ち始める直前の通知を取りこぼして止まることがある
+        void Wake(std::atomic_bool& flag, bool value) {
+            {
+                std::lock_guard<std::mutex> lock(m_SendMutex);
+                flag = value;
+            }
+            m_SendCv.notify_all();
+        }
+        void Notify() {
+            if (m_Config.OnEvent) { m_Config.OnEvent(); }
+        }
+
         // ---- 鍵交換 ----
         void PushReject(const std::string& reason) {
             std::lock_guard<std::mutex> lock(m_RecvMutex);
@@ -788,7 +846,7 @@ namespace fasnet {
         }
         static crypto::Key32 RandomKey() {
             crypto::Key32 key{};
-            crypto::RandomBytes(key.data(), key.size());
+            if (!crypto::RandomBytes(key.data(), key.size())) { throw std::runtime_error("random"); }   // 予測できる鍵では接続しない
             return key;
         }
         bool DeriveKeys(const crypto::Key32& priv, const crypto::Key32& peerpub,
@@ -896,11 +954,14 @@ namespace fasnet {
                 if (!m_Sock.RecvFrame(msg.Type, msg.Payload)) {
                     break;
                 }
-                std::lock_guard<std::mutex> lock(m_RecvMutex);
-                m_RecvQueue.push_back(std::move(msg));
+                {
+                    std::lock_guard<std::mutex> lock(m_RecvMutex);
+                    m_RecvQueue.push_back(std::move(msg));
+                }
+                Notify();
             }
-            m_Alive = false;
-            m_SendCv.notify_all();
+            Wake(m_Alive, false);
+            Notify();
         }
         void SendLoop() {
             while (true) {
@@ -921,7 +982,6 @@ namespace fasnet {
                         m_BulkQueue.pop_front();
                         bulk = true;
                     }
-                    m_Sending = true;
                 }
                 const size_t bytes = msg.Payload.size();
                 const bool ok = m_Sock.SendFrame(msg.Type, msg.Payload);
@@ -929,7 +989,6 @@ namespace fasnet {
                 {
                     std::lock_guard<std::mutex> lock(m_SendMutex);
                     if (bulk) { m_BulkBytes -= std::min(m_BulkBytes, bytes); }
-                    m_Sending = false;
                 }
                 if (!ok) {
                     m_Alive = false;
@@ -952,7 +1011,6 @@ namespace fasnet {
         std::deque<Message> m_SendQueue;
         std::deque<Message> m_BulkQueue;
         size_t m_BulkBytes = 0;
-        bool m_Sending = false;
         bool m_HandshakeDone = false;
 
         std::mutex m_RecvMutex;

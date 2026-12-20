@@ -180,6 +180,7 @@ void Game::OnlineDisconnect() {
     Online.LoadedSerial = 0;
     Online.FailedSerial = 0;
     Online.SongRequested = false;
+    Online.RequestedAfter = 0;
     Online.StartPending = false;
     Online.LaneIds.clear();
     Online.FinishSent = false;
@@ -209,6 +210,7 @@ void Game::OnlineUpdate() {
             fasnet::SessionConfig config;
             Online.Net.Start(std::move(Online.Connecting->Sock), config);
             Online.Connecting.reset();
+            Online.JoinDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
             Online.Net.Send(fasnet::Msg::Hello, fasnet::Hello{ fasnet::ProtocolVersion, Config.PlayerName, Config.TitleName });
         }
         else if (state == 2) {
@@ -219,7 +221,9 @@ void Game::OnlineUpdate() {
     if (!Online.Net.IsStarted()) {
         return;
     }
-    // 切断の直前に届いた Reject (参加を断られた理由) を先に処理する
+    // 切断の直前に届いた Reject (参加を断られた理由) を先に処理する。
+    // 受け取りと確認の間に切れても取りこぼさないよう、切断の確認は受け取る前に行う
+    const bool alive = Online.Net.IsAlive();
     Online.Net.Poll(OnlineInbox);
     for (const auto& msg : OnlineInbox) {
         HandleOnlineMessage(msg);
@@ -227,15 +231,21 @@ void Game::OnlineUpdate() {
             return;     // Reject などで切断した
         }
     }
-    if (!Online.Net.IsAlive()) {
+    if (!alive) {
         OnlineLost(!IsMulti
             ? "参加できませんでした (サーバーが応答しないか、バージョンが違います)"
             : "サーバーとの接続が切れました");
         return;
     }
 
-    // 演奏開始の同期に使う往復遅延を定期的に測る
+    // 同じポートを別のプログラムが使っている時などは、つながっても返事が来ない
     const auto now = std::chrono::steady_clock::now();
+    if (!IsMulti && now > Online.JoinDeadline) {
+        OnlineLost("サーバーから返事がありません (別のプログラムが同じポートを使っている可能性があります)");
+        return;
+    }
+
+    // 演奏開始の同期に使う往復遅延を定期的に測る
     if (IsMulti && now - Online.LastPing > std::chrono::seconds(2)) {
         Online.LastPing = now;
         Online.Net.Send(fasnet::Msg::Ping, fasnet::U64Value{ SteadyMs() });
@@ -282,6 +292,7 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
             OnlineWipeSong();
             Online.Incoming.Begin(info);
             Online.LoadedSerial = 0;
+            Online.SongRequested = false;       // ほかの人の曲が選ばれた
         }
         break;
     }
@@ -338,8 +349,9 @@ void Game::OnRoomChanged(fasnet::RoomPhase prev) {
         OnlineStopPreview();
     }
 
-    // ホスト: 送った曲が受理されたら、その通し番号で準備完了を通知する
-    if (IsHost() && Online.SongRequested && room.Phase == fasnet::RoomPhase::SongSelected) {
+    // 曲を送った人: 受理されたら、その通し番号で準備完了を通知する。
+    // 選び直した時は、受理される前に前の曲のままの RoomState が届くことがあるため、番号が変わるまで待つ
+    if (Online.SongRequested && room.Phase == fasnet::RoomPhase::SongSelected && room.SongSerial != Online.RequestedAfter) {
         Online.SongRequested = false;
         Online.LoadedSerial = room.SongSerial;
         Online.Net.Send(fasnet::Msg::Ready, fasnet::U32Value{ room.SongSerial });

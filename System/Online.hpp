@@ -32,6 +32,8 @@
         uint32_t LoadedSerial = 0;                  // 読み込み済みの曲の通し番号
         uint32_t FailedSerial = 0;                  // 読み込みに失敗した曲 (再試行しない)
         bool SongRequested = false;                 // ホストが曲を送信し、受理待ち
+        uint32_t RequestedAfter = 0;                // 送信した時のルームの曲の通し番号 (これと違う番号になったら受理された)
+        std::chrono::steady_clock::time_point JoinDeadline{};   // 参加の返事を待つ期限
         double SongSpeed = 1.0;
         bool StartPending = false;
         std::chrono::steady_clock::time_point StartAt{};
