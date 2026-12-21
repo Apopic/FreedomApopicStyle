@@ -64,6 +64,9 @@
       <AdditionalOptions>/execution-charset:utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(FasSdl3)\include;$(FasSocketHeaders);$(FasMagicEnumHeaders);$(FasZlibHeaders);$(FasLibarrierHeaders);$(FasZipHeaders);$(FasJsonHeaders);$(FasFastFloatHeaders);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>$(MSBuildProjectDirectory)\Build\Pch.hpp</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\Build\Pch.hpp;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -88,6 +91,9 @@
       <AdditionalOptions>/execution-charset:utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>$(FasSdl3)\include;$(FasSocketHeaders);$(FasMagicEnumHeaders);$(FasZlibHeaders);$(FasLibarrierHeaders);$(FasZipHeaders);$(FasJsonHeaders);$(FasFastFloatHeaders);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeaderFile>$(MSBuildProjectDirectory)\Build\Pch.hpp</PrecompiledHeaderFile>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\Build\Pch.hpp;%(ForcedIncludeFiles)</ForcedIncludeFiles>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -101,6 +107,9 @@
     </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="Build\Pch.cpp">
+      <PrecompiledHeader>Create</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="SystemCommon.cpp" />
     <ClCompile Include="Platform\Audio.cpp" />
@@ -158,6 +167,7 @@
     <ClCompile Include="System\Recorder.cpp" />
     <ClCompile Include="System\Replay.cpp" />
     <ClCompile Include="System\Verify.cpp" />
+    <ClCompile Include="System\ScriptTest.cpp" />
     <ClCompile Include="System\SongFilter.cpp" />
     <ClCompile Include="System\CoreLoop.cpp" />
   </ItemGroup>
@@ -216,6 +226,9 @@
     <ClInclude Include="Scenes\Editor.hpp" />
     <ClInclude Include="System\Recorder.hpp" />
     <ClInclude Include="System\Replay.hpp" />
+    <ClInclude Include="System\ScriptTest.hpp" />
+    <ClInclude Include="Build\Pch.hpp" />
+    <ClInclude Include="Library\ChartFile.hpp" />
     <ClInclude Include="System\SongFilter.hpp" />
     <ClInclude Include="System\CoreLoop.hpp" />
     <ClInclude Include="Library\UpdateRate.hpp" />

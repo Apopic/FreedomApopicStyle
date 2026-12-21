@@ -35,6 +35,7 @@ public:
 #include "Scenes/Editor.hpp"
 #include "System/Recorder.hpp"
 #include "System/Replay.hpp"
+#include "System/ScriptTest.hpp"
 #include "System/SongFilter.hpp"
 #include "System/CoreLoop.hpp"
 #undef FAS_GAME_MEMBER_DECLARATIONS

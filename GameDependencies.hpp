@@ -70,6 +70,7 @@
 #include "Library/AddStruct.hpp"
 #include "Library/Easing.hpp"
 #include "Library/ExString.hpp"
+#include "Library/ChartFile.hpp"
 #include "Library/ExMath.hpp"
 #include "Library/Input.hpp"
 #include "Library/DiscordRpc.hpp"

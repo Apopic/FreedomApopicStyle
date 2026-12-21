@@ -7,6 +7,13 @@
 std::string Game::PathToU8(const fs::path& path) { return pathtext::ToU8(path); }
 fs::path Game::U8ToPath(std::string_view str) { return pathtext::FromU8(str); }
 
+chartfile::Measure Game::ChartMeasure() const {
+    const auto& play = Skin.Base->Playing.Font;
+    const auto& result = Skin.Base->Result.Font;
+    auto width = [](int handle) { return [handle](std::string_view text) { return GetStrlen(text, handle); }; };
+    return { width(play.Title.Handle), width(play.SubTitle.Handle), width(result.Title.Handle), width(result.SubTitle.Handle) };
+}
+
 bool Game::GenreHasCharts(const GenreData& genre, bool dan) {
     int8_t& cached = genre.HasChartCache[dan ? 1 : 0];
     if (cached < 0) {
@@ -230,9 +237,9 @@ Game::CatalogBuild Game::BuildCatalog(const std::vector<std::string>& dir, std::
             // 読み込みに失敗した譜面はキャッシュせず、次回も読み直す
         }
         cache["charts"] = std::move(newcharts);
-        std::vector<uint8_t> buf = json::to_msgpack(cache);
-        std::ofstream ofs(cachepath, std::ios::binary);
-        ofs.write(reinterpret_cast<const char*>(buf.data()), buf.size());
+        // 書いている途中で落ちても壊れたファイルを残さないよう、別の名前で書いてから置き換える (キャッシュなので .bak は作らない)
+        const std::vector<uint8_t> buf = json::to_msgpack(cache);
+        safefile::Write(cachepath, std::string_view(reinterpret_cast<const char*>(buf.data()), buf.size()), false);
     }
 
     // 読めなかった譜面は一覧に出さない (選んでも演奏できないため)。理由は ApplyCatalog で知らせる
@@ -768,6 +775,12 @@ void Game::DrawSearchStatus(const FontData& font) {
     if (std::chrono::steady_clock::now() < SelectMessageUntil) {
         status += (status.empty() ? "" : "   ") + SelectMessage;
     }
+#ifndef __ANDROID__
+    if (ImportTask.valid()) {
+        status += (status.empty() ? "" : "   ") + std::string("取り込んでいます… ") + std::to_string(std::min<size_t>(ImportDone, ImportTotal)) + " / " + std::to_string(ImportTotal)
+            + (ImportEntries > 0 ? " (" + std::to_string(ImportEntries) + " ファイル)" : std::string());
+    }
+#endif
     if (CatalogLoading()) {
         // 裏で読み直している間は、今の一覧をそのまま使える
         const size_t done = CatalogDone, total = CatalogTotal;
@@ -830,6 +843,10 @@ void Game::FileImport() {
         return;
     }
     DropFiles = sys::TakeDroppedFiles();
+    if (ImportTask.valid()) {
+        ShowSelectMessage("取り込みの途中です。終わってから、もう一度入れてください");
+        return;
+    }
 
     fs::path ImportFolderPath;
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
@@ -884,35 +901,73 @@ void Game::FileImport() {
     };
     const fs::path ImportRoot = canonical(ImportFolderPath);
 
-    for (auto&& file : DropFiles) {
+    const bool watched = std::ranges::any_of(Config.SongDirectories, [&](const auto& directory) {
+        const auto root = canonical(ResolveSongDirectory(directory));
+        const auto relative = ImportRoot.lexically_relative(root);
+        return !relative.empty() && *relative.begin() != "..";
+    });
+    ImportStart(std::move(DropFiles), ImportFolderPath, watched ? std::string() : PathToU8(ImportRoot));
+}
+
+// コピーと展開は裏で進める (大きい曲パックでも画面を止めない)。終わったら ImportPoll が一覧を読み直す
+void Game::ImportStart(std::vector<std::string> files, const fs::path& folder, std::string addRoot) {
+    ImportAddRoot = std::move(addRoot);
+    ImportCancel = false;
+    ImportDone = 0;
+    ImportEntries = 0;
+    ImportTotal = files.size();
+    try {
+        ImportTask = std::async(std::launch::async, [files, folder, this] {
+            return ImportFiles(files, folder, ImportDone, ImportEntries, ImportCancel);
+        });
+    }
+    catch (const std::exception&) {     // スレッドを作れない時はその場で取り込む
+        std::promise<ImportResult> done;
+        done.set_value(ImportFiles(files, folder, ImportDone, ImportEntries, ImportCancel));
+        ImportTask = done.get_future();
+    }
+}
+
+// 落とされたファイル・フォルダ・zip / osz を、選んだフォルダへコピー・展開する (ワーカースレッド。Game の状態には触らない)
+Game::ImportResult Game::ImportFiles(const std::vector<std::string>& files, const fs::path& folder,
+    std::atomic<size_t>& done, std::atomic<size_t>& entries, const std::atomic<bool>& cancel) {
+    ImportResult result;
+    for (const auto& file : files) {
+        if (cancel) { break; }
         try {
-            fs::path path(StrToWStr(file));
+            const fs::path path = U8ToPath(file);
 
             if (!catalog::IsArchive(path)) {
-                fs::path dir = ImportFolderPath / path.filename();
+                const fs::path dir = folder / path.filename();
                 if (fs::is_directory(path)) {
                     fs::copy(path, dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
                 }
                 else {
                     fs::copy(path, dir, fs::copy_options::overwrite_existing);
                 }
+                ++result.Imported;
+                ++done;
                 continue;
             }
 
-            const fs::path archiveFolder = catalog::Extension(path) == ".osz" ? ImportFolderPath / path.stem() : ImportFolderPath;
+            const fs::path archiveFolder = catalog::Extension(path) == ".osz" ? folder / path.stem() : folder;
             fs::create_directories(archiveFolder);
             const fs::path archiveRoot = fs::weakly_canonical(archiveFolder);
             std::ifstream ifs(path, std::ios::binary);
+            if (!ifs) { throw std::runtime_error("ファイルを開けません"); }
             cppunzip::IStreamFile istream(ifs);
             cppunzip::UnZipper unzip(istream);
 
             for (auto&& entry : unzip.listFiles()) {
+                if (cancel) { break; }
                 std::string name = entry.fileName();
                 if (name.empty()) { continue; }
                 if (name.back() == '/') { name.pop_back(); }
 
+                // zip の中の名前は UTF-8 とは限らない (日本語の Windows で作った zip は Shift_JIS が多い)。
+                // UTF-8 として読めればそのまま、読めなければ Shift_JIS として読む (U8ToPath)
                 // "../" などでインポート先の外へ書き込むエントリ (Zip Slip) を拒否する
-                const fs::path dest = fs::weakly_canonical(archiveFolder / StrToWStr(name));
+                const fs::path dest = fs::weakly_canonical(archiveFolder / U8ToPath(name));
                 auto [rootEnd, destIt] = std::mismatch(archiveRoot.begin(), archiveRoot.end(), dest.begin(), dest.end());
                 if (rootEnd != archiveRoot.end()) { continue; }
 
@@ -921,20 +976,44 @@ void Game::FileImport() {
                     continue;
                 }
                 fs::create_directories(dest.parent_path());
-                MemToFile(dest, entry.readContent());
+                const std::vector<uint8_t> bytes = entry.readContent();
+                std::ofstream ofs(dest, std::ios::binary);
+                ofs.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+                if (!ofs) { throw std::runtime_error("書き込めません: " + PathToU8(dest.filename())); }
+                ++entries;
             }
+            ++result.Imported;
         }
         catch (const std::exception& e) {
-            ShowErrorDialog(file + " のインポートに失敗しました。\n原因: " + DescribeException(e));
+            result.Failed.push_back({ file, DescribeException(e) });
         }
+        catch (...) {
+            result.Failed.push_back({ file, "不明なエラー" });
+        }
+        ++done;
     }
+    return result;
+}
 
-    const bool watched = std::ranges::any_of(Config.SongDirectories, [&](const auto& directory) {
-        const auto root = canonical(ResolveSongDirectory(directory));
-        const auto relative = ImportRoot.lexically_relative(root);
-        return !relative.empty() && *relative.begin() != "..";
-    });
-    if (!watched) { Config.SongDirectories.push_back(PathToU8(ImportRoot)); Config.Write(); }
+// 裏の取り込みが終わっていれば、結果を知らせて一覧を読み直す (メインスレッド)
+void Game::ImportPoll() {
+    if (!ImportTask.valid() || ImportTask.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return; }
+    ImportResult result;
+    try { result = ImportTask.get(); }
+    catch (const std::exception& e) { result.Failed.push_back({ "", DescribeException(e) }); }
+    if (!result.Failed.empty()) {
+        std::vector<std::string> details;
+        for (const auto& [file, reason] : result.Failed) { details.push_back(file + ": " + reason); }
+        const std::string first = PathToU8(U8ToPath(result.Failed.front().first).filename());
+        ReportProblem(result.Failed.size() == 1 ? "取り込めないファイルがあります: " + first
+            : "取り込めないファイルが " + std::to_string(result.Failed.size()) + " 個あります: " + first + " ほか", details);
+    }
+    if (result.Imported == 0) { return; }
+    if (!ImportAddRoot.empty() && std::ranges::find(Config.SongDirectories, ImportAddRoot) == Config.SongDirectories.end()) {
+        Config.SongDirectories.push_back(ImportAddRoot);
+        Config.Write();
+    }
+    ImportAddRoot.clear();
     ReloadCharts("取り込んだ譜面を一覧に入れました");
 }
 

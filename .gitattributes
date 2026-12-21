@@ -1,3 +1,17 @@
+# 改行: リポジトリの中は LF。Visual Studio で開くファイルは、作業フォルダでは CRLF にそろえる
+*.cpp text eol=crlf
+*.hpp text eol=crlf
+*.h text eol=crlf
+*.c text eol=crlf
+*.vcxproj text eol=crlf
+*.filters text eol=crlf
+*.props text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.manifest text eol=crlf
+# シェルで動かすものは LF のまま
+*.sh text eol=lf
+Android/gradlew text eol=lf
 UnitTests/Replays/*.fasreplay binary
 UnitTests/Replays/*.tja text eol=lf
 UnitTests/Replays/*.ogg binary

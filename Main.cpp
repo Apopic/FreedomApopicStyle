@@ -10,19 +10,23 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_  HINSTANCE hPrevInstance, 
 	};
 	try {
 		// --check-replays <フォルダ> [--report <ファイル>]: リプレイを画面なしで再生して、判定の結果が変わっていないかを確かめる (System/Verify.cpp)
-		fs::path checkFolder, report;
+		// --script <台本> [--report <ファイル>]: 台本どおりに動かして、選曲・演奏・記録・リプレイを確かめる (System/ScriptTest.cpp)
+		fs::path checkFolder, report, script;
 		int argc = 0;
 		if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
 			for (int i = 1; i + 1 < argc; ++i) {
 				if (std::wstring_view(argv[i]) == L"--check-replays") { checkFolder = argv[++i]; }
+				else if (std::wstring_view(argv[i]) == L"--script") { script = argv[++i]; }
 				else if (std::wstring_view(argv[i]) == L"--report") { report = argv[++i]; }
 			}
 			LocalFree(argv);
 		}
 		std::unique_ptr<Game> game = std::make_unique<Game>(!checkFolder.empty());
 		if (!checkFolder.empty()) { game->VerifyBegin(checkFolder, report); }
+		else if (!script.empty()) { game->ScriptBegin(script, report); }
 		game->Main();
 		if (game->Verify.Active) { return game->Verify.Done ? game->Verify.ExitCode : 1; }
+		if (game->Script.Active) { return game->Script.Done ? game->Script.ExitCode : 1; }
 	}
 	catch (const std::exception& e) {
 		fail(DescribeException(e));

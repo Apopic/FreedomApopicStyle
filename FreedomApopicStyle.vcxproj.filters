@@ -153,6 +153,12 @@
     <ClCompile Include="System\Verify.cpp">
       <Filter>ソース ファイル\System</Filter>
     </ClCompile>
+    <ClCompile Include="System\ScriptTest.cpp">
+      <Filter>ソース ファイル\System</Filter>
+    </ClCompile>
+    <ClCompile Include="Build\Pch.cpp">
+      <Filter>ソース ファイル</Filter>
+    </ClCompile>
     <ClCompile Include="System\Recorder.cpp">
       <Filter>ソース ファイル\System</Filter>
     </ClCompile>
@@ -223,6 +229,15 @@
     </ClInclude>
     <ClInclude Include="System\Recorder.hpp">
       <Filter>ヘッダー ファイル\System</Filter>
+    </ClInclude>
+    <ClInclude Include="System\ScriptTest.hpp">
+      <Filter>ヘッダー ファイル\System</Filter>
+    </ClInclude>
+    <ClInclude Include="Build\Pch.hpp">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="Library\ChartFile.hpp">
+      <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
     <ClInclude Include="System\SongFilter.hpp">
       <Filter>ヘッダー ファイル\System</Filter>

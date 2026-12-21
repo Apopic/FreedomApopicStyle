@@ -1,0 +1,72 @@
+﻿# 選曲 → 演奏 (人が叩いたように) → 記録 → リプレイ → 段位道場 → 一覧の読み直し
+# 曲は play.ps1 が用意する (Shift_JIS で表せない文字の名前)
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+log 一覧
+expect charts 2
+
+# 演奏して記録とリプレイが残る
+select 曲🎵髙한
+course 3
+hit on
+play
+playing 500
+expect song
+wait Result
+hit off
+log 演奏
+key Esc
+wait SongSelect
+# 記録は結果画面を出る時に書く
+expect best Songs/テスト🎵髙한/曲🎵髙한.tja 3
+expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 1
+
+# リプレイを再生できる (再生ではリプレイは増えない)
+replay Songs/テスト🎵髙한/曲🎵髙한.tja
+playing 500
+expect song
+wait Result
+key Esc
+wait SongSelect
+expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 1
+
+# 段位道場: 2 曲とも音源を読める
+goto DanSelect
+wait DanSelect
+key Enter
+sleep 1.5
+key Enter
+hit on
+dan 0
+expect song
+dan 1
+expect song
+wait Result
+hit off
+log 段位
+key Esc
+sleep 1
+
+# 譜面を足して読み直すと、一覧に入る
+goto SongSelect
+wait SongSelect
+write Songs/テスト🎵髙한/追加🎵한.tja 追加の曲🎵
+reload
+loaded
+expect charts 3
+expect message 読み直しました
+select 追加の曲🎵
+
+# zip の取り込み: 名前が Shift_JIS の項目 (日本語の Windows で作った zip) と UTF-8 の項目 (🎵)
+import import.zip Songs/テスト🎵髙한
+imported
+loaded
+expect charts 5
+select 取り込みSJIS
+select 取り込み🎵
+expect file Songs/テスト🎵髙한/取込フォルダ/譜面ＳＪＩＳ.tja
+expect file Songs/テスト🎵髙한/取込🎵/譜面🎵.tja
+expect message 取り込んだ譜面
+expect noproblem

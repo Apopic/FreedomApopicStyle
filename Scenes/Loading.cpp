@@ -143,6 +143,7 @@ void Game::LoadingProc() {
     // 音符の色の入れ替え (RandomRate)。リプレイで同じ並びになるよう、種を残しておく
     std::mt19937 noteRandom(Replay.Seed + (DanContinue ? (uint32_t)Dan.SongIndex : 0u));
 
+    const chartfile::Measure measure = ChartMeasure();
     if (DanContinue) {
         textptr = Dan.Text;
         LoadData = Dan.Course;
@@ -153,16 +154,16 @@ void Game::LoadingProc() {
         // 譜面制作モードのテストプレイ: 編集中の譜面をメモリから読む (音源は譜面のフォルダから)
         chartpath = Editor.Path;
         textptr->LoadFromMemory(Editor.TestText);
-        loaded = LoadData.Load(chartpath, textptr.get(), true, &Skin);
+        loaded = LoadData.Load(chartpath, textptr.get(), &measure);
         Online.SongSpeed = Config.SongSpeed;
     }
     else if (Replay.Playing) {
         chartpath = GetExecutablePath() / U8ToPath(Replay.Source.Info.Chart);
-        loaded = textptr->Load(chartpath) && LoadData.Load(chartpath, textptr.get(), true, &Skin);
+        loaded = textptr->Load(chartpath) && LoadData.Load(chartpath, textptr.get(), &measure);
     }
     else if (!OnlineGuest) {
         chartpath = BoxDatas[BoxDataIndex]->GetChart()->ChartPath;
-        loaded = textptr->Load(chartpath) && LoadData.Load(chartpath, textptr.get(), true, &Skin);
+        loaded = textptr->Load(chartpath) && LoadData.Load(chartpath, textptr.get(), &measure);
         Online.SongSpeed = Config.SongSpeed;
     }
     else {
@@ -175,7 +176,7 @@ void Game::LoadingProc() {
         Online.SongSpeed = Online.Song->SongSpeed;
         chartpath = GetExecutablePath() / "online.tja";
         textptr->LoadFromMemory(std::string_view(reinterpret_cast<const char*>(Online.Song->Chart.data()), Online.Song->Chart.size()));
-        loaded = LoadData.Load(chartpath, textptr.get(), true, &Skin);
+        loaded = LoadData.Load(chartpath, textptr.get(), &measure);
     }
 
     crash::Set(crash::Info::Chart, FavoriteKey(chartpath) + " (" + CourseLabel((int)CourseIndex) + ")");

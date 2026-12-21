@@ -5,6 +5,7 @@
 // 失敗が 1 つでもあれば終了コード 1。使うファイルは一時フォルダに作り、終わったら消す。
 #include "../MultiServer/Server.hpp"
 #include "../Library/ChartCatalog.hpp"
+#include "../Library/ChartFile.hpp"
 #include "../Library/ChartCheck.hpp"
 #include "../Library/EditorAutosave.hpp"
 #include "../Library/Gamepad.hpp"
@@ -246,6 +247,63 @@ TEST(PathText_FilesWithUnicodeNames) {
     const std::string key = snap.Entries.begin()->first;
     CHECK(key.ends_with(folder + "/" + file));
     CHECK(ReadAll(pathtext::FromU8(key)) == "TITLE:T");
+}
+
+// ------------------------------------------------------------ 譜面のヘッダ (選曲画面の一覧に使う情報)
+TEST(ChartFile_Header) {
+    using chartfile::CourseType;
+    const fs::path dir = TempDir("chartfile") / pathtext::FromU8("譜面 🎵");
+    fs::create_directories(dir);
+    const fs::path file = dir / pathtext::FromU8("曲 髙.tja");
+    WriteAll(file, "\xEF\xBB\xBF" "TITLE:--タイトル🎵\nSUBTITLE:--髙橋 한글\nGENRE:J-POP\nBPM:120\nWAVE:音源 한.ogg\nBGMOVIE:動画.mp4\nDEMOSTART:12.5\nSONGVOL:80\n"
+        "COURSE:Oni\nLEVEL:9\nBALLOON:5,10\nSCOREINIT:1000\n#START\n1111,\n#BPMCHANGE 240\n#BRANCHSTART p,1,2\n#N\n1111,\n#E\n2222,\n#M\n3333,\n#BRANCHEND\n1, // コメントの 1234 は数えない\n#END\n"
+        "COURSE:Easy\nLEVEL:2\n#START\n10,\n#END\n");
+    chartfile::ChartData c;
+    chartfile::Measure measure;
+    measure.PlayingTitle = measure.PlayingSubtitle = measure.ResultTitle = [](std::string_view s) { return s.size(); };
+    measure.ResultSubtitle = [](std::string_view s) { return s.size() * 2; };
+    CHECK(c.Load(file, nullptr, &measure));
+    CHECK(c.Title == "タイトル🎵" && !c.TitleDisplay && c.Subtitle == "髙橋 한글" && !c.SubtitleDisplay && c.Genre == "J-POP");
+    CHECK(c.TitleStrlen.Playing == c.Title.size() && c.SubtitleStrlen.Result == c.Subtitle.size() * 2);
+    CHECK(c.SongPath == dir / pathtext::FromU8("音源 한.ogg") && pathtext::ToU8(c.MoviePath.filename()) == "動画.mp4" && c.ChartPath == file);
+    CHECK(c.DemoStart == 12.5 && c.SongVolume == 80 && c.MinBPM == 120 && c.MaxBPM == 240 && !c.IsDan);
+    const auto& oni = c.Courses[(size_t)CourseType::Oni];
+    CHECK(oni.IsPlayable && oni.Level == 9 && oni.AddScore == 1000 && oni.Balloons == (std::vector<uint64_t>{ 5, 10 }));
+    CHECK(oni.NoteCount == 9);      // 分岐は普通譜面だけを数える
+    CHECK(c.Courses[(size_t)CourseType::Easy].IsPlayable && c.Courses[(size_t)CourseType::Easy].Level == 2 && c.Courses[(size_t)CourseType::Easy].NoteCount == 1);
+    CHECK(!c.Courses[(size_t)CourseType::Hard].IsPlayable);
+    // 一覧のキャッシュに書いて読み戻す (文字幅はキャッシュしない)
+    chartfile::ChartData back;
+    CHECK(back.FromCache(c.ToCache()));
+    CHECK(back.Title == c.Title && back.Subtitle == c.Subtitle && back.SongPath == c.SongPath && back.MoviePath == c.MoviePath && back.MaxBPM == 240);
+    CHECK(back.Courses[(size_t)CourseType::Oni].NoteCount == 9 && back.Courses[(size_t)CourseType::Oni].Balloons == oni.Balloons);
+    CHECK(!chartfile::ChartData().FromCache(chartfile::json::object()));
+    chartfile::ChartData missing;
+    CHECK(!missing.Load(dir / "missing.tja") && !missing.LoadError.empty());
+}
+TEST(ChartFile_Dan) {
+    using chartfile::ExamTypes;
+    using chartfile::ExamRange;
+    const fs::path dir = TempDir("chartfile_dan");
+    const fs::path file = dir / "dan.tja";
+    WriteAll(file, "TITLE:段位\nBPM:120\nCOURSE:Dan\nLEVEL:1\nEXAM1:g,95,98,m\n#START\n"
+        "#NEXTSONG 一曲目🎵,sub,J-POP,一 髙.ogg,3080,10,6,Oni\nEXAM2:jb,10,5,l\n1111,\n"
+        "#NEXTSONG 二曲目,,アニメ,二 한.ogg,3300,0,7\n2222,\n#END\n");
+    chartfile::ChartData c;
+    CHECK(c.Load(file));
+    CHECK(c.IsDan && c.Courses[(size_t)chartfile::CourseType::Dan].IsPlayable);
+    CHECK(c.ExamDatas.size() == 1 && c.ExamDatas[0].ExamType == ExamTypes::Accuracy && c.ExamDatas[0].Range == ExamRange::More && c.ExamDatas[0].PassVal[1] == 98);
+    CHECK(c.DanSongs.size() == 2);
+    if (c.DanSongs.size() != 2) { return; }
+    const auto& one = c.DanSongs[0];
+    CHECK(one.Title == "一曲目🎵" && one.Subtitle == "sub" && one.Genre == "J-POP" && one.WavePath == dir / pathtext::FromU8("一 髙.ogg"));
+    CHECK(one.ScoreInit == 3080 && one.ScoreDiff == 10 && one.Level == 6 && one.Course == "Oni");
+    CHECK(one.Exams.size() == 1 && one.Exams[0].ExamType == ExamTypes::Bad && one.Exams[0].Range == ExamRange::Less && one.Exams[0].PassVal[0] == 10);
+    CHECK(c.DanSongs[1].Exams.empty() && c.DanSongs[1].Level == 7 && pathtext::ToU8(c.DanSongs[1].WavePath.filename()) == "二 한.ogg");
+    chartfile::ChartData back;
+    CHECK(back.FromCache(c.ToCache()) && back.DanSongs.size() == 2 && back.DanSongs[0].WavePath == one.WavePath && back.DanSongs[0].Exams.size() == 1 && back.ExamDatas.size() == 1);
+    chartfile::ExamData exam;
+    CHECK(!chartfile::ChartData::ParseExam("x,1,2", exam) && !chartfile::ChartData::ParseExam("jb,1", exam));
 }
 
 // ------------------------------------------------------------ 並べ替え

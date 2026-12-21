@@ -85,6 +85,7 @@ bool Game::Init() {
 
 #ifndef __ANDROID__
     if (Verify.Active) { return true; }     // 判定の確認: 窓を出さず、入力も受けない
+    if (Script.Active) { return true; }     // 台本どおりに動かす: 窓を出さず、本物のキー入力 (Raw Input) も受けない
     gfx::SetWindowVisible(true);
     gfx::RaiseWindow();
     // 失敗した場合は従来のウィンドウメッセージによる入力判定で動作する
@@ -385,7 +386,9 @@ void Game::Proc() {
     OnlineUpdate();
     CatalogPoll();
 #ifndef __ANDROID__
+    ImportPoll();
     VerifyTick();
+    ScriptTick();
 #endif
     // 協調型の保守タスク。1 回の Proc では 1 種類だけ実行する。
     // 遅れた分をまとめて実行せず、入力・判定に実行機会を返す。
@@ -494,6 +497,7 @@ void Game::ShowNotice(std::string text, int seconds, std::string tail) {
 // 続けられる不具合 (読めない譜面・鳴らせない音源など) を知らせる。画面には見出しだけを出し、詳しい内容は problems.txt に足す
 void Game::ReportProblem(const std::string& summary, const std::vector<std::string>& details) {
     if (Verify.Active) { Verify.Lines.push_back("note " + summary); return; }      // 判定の確認では、何も書かない (結果の報告にだけ残す)
+    if (Script.Active) { Script.Log.push_back("note " + summary); return; }
     const fs::path file = GetExecutablePath() / "problems.txt";
     std::error_code ec;
     // 大きくなりすぎたら、古い方を捨てる
@@ -558,7 +562,7 @@ void Game::Main() {
     if (!Init()) {
         return;
     }
-    if (!Verify.Active) { ShowCrashNotice(); }
+    if (!Verify.Active && !Script.Active) { ShowCrashNotice(); }
 
     libarrier::Timer WaitTimer;
     WaitTimer.Start();
@@ -673,6 +677,10 @@ void Game::Cleanup() noexcept {
     attempt([&]{ EditorAutoSave(true); });      // 保存していない譜面を残す (次に開いた時に復元できる)
     attempt([&]{ if(ChartWatchTask.valid()) ChartWatchTask.wait(); });
     attempt([&]{ if(CatalogTask.valid()) CatalogTask.wait(); });
+#ifndef __ANDROID__
+    ImportCancel = true;        // 取り込みは途中で止める (書きかけのファイルは次に取り込んだ時に上書きされる)
+    attempt([&]{ if(ImportTask.valid()) ImportTask.wait(); });
+#endif
     attempt([&]{ if(SkinWatchTask.valid()) SkinWatchTask.wait(); });
 #ifndef __ANDROID__
     attempt([&]{ RecorderShutdown(); });

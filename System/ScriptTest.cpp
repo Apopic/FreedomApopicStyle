@@ -1,0 +1,331 @@
+﻿// 台本どおりに動かす: 選曲・演奏・記録・リプレイ・読み直しを、人の操作なしで確かめる。
+//   FreedomApopicStyle.exe --script <台本> [--report <結果を書くファイル>]
+// 窓は出さず、音も出さない。設定ファイルには書かないが、記録とリプレイはふだんどおり書く (確かめるため)。
+// なので、ゲームを一時フォルダに写して動かすこと (UnitTests/play.bat がそうする)。
+// 台本は 1 行に 1 つの命令。# で始まる行と空行は飛ばす。待つ命令は 60 秒で時間切れ (NG) になり、そこで終わる
+//   wait <場面>            その場面になるまで待つ (Title / ModeSelect / SongSelect / DanSelect / Playing / Result / ConfigMenu …)
+//   goto <場面>            その場面へ移る
+//   key <キー>             キーを押して離す (Enter / Esc / Left / Right / Up / Down / Space / F1～F12 / 0x41 など)
+//   sleep <秒>             待つ
+//   loaded                 曲の一覧を読み終わるまで待つ
+//   select <タイトル>       一覧からその譜面を選ぶ (ジャンルは全部開く)
+//   course <番号>          コース (0 かんたん ～ 3 おに)
+//   play                   選んだ譜面の演奏を始める
+//   hit on|off             演奏中、人が叩いたように打鍵する (少しずれる・たまに外す。種は固定)
+//   playing <ミリ秒>        演奏がその時刻を過ぎるまで待つ
+//   dan <番号>             段位道場のその曲 (0 から) を演奏し始めるまで待つ
+//   reload                 曲の一覧を読み直す (画面を止めずに)
+//   write <パス> <タイトル>  小さな譜面を書く (パスはゲームのフォルダから。UTF-8)
+//   replay <譜面のキー>     その譜面のいちばん新しいリプレイを再生する
+//   import <ファイル> <フォルダ>  ファイル・フォルダ・zip をそのフォルダへ取り込む (落とした時と同じ。ファイルは台本のフォルダから、フォルダはゲームのフォルダから)
+//   imported               取り込みが終わるまで待つ
+//   expect song                     演奏中の曲の音源を読めている
+//   expect charts <数>              一覧にある譜面の数
+//   expect best <譜面のキー> <コース> その譜面の記録がある (スコアが 0 より大きい)
+//   expect replays <譜面のキー> <数>  その譜面のリプレイの数
+//   expect message <文字>            選曲画面のお知らせにその文字が入っている
+//   expect noproblem                 お知らせ (ReportProblem) が出ていない
+//   expect file <パス>               そのファイルがある (ゲームのフォルダから)
+//   log <見出し>            今の状態を結果に書く
+#include "../Game.hpp"
+#include <sstream>
+
+#ifndef __ANDROID__
+
+namespace {
+    using SteadyClock = std::chrono::steady_clock;
+
+    std::optional<Game::Scene> SceneByName(std::string_view name) {
+        for (int i = 0; i < (int)Game::Scene::Count; ++i) {
+            if (magic_enum::enum_name((Game::Scene)i) == name) { return (Game::Scene)i; }
+        }
+        return std::nullopt;
+    }
+
+    int KeyByName(std::string_view name) {
+        static constexpr std::pair<std::string_view, int> keys[] = {
+            { "Enter", VK_RETURN }, { "Esc", VK_ESCAPE }, { "Left", VK_LEFT }, { "Right", VK_RIGHT }, { "Up", VK_UP }, { "Down", VK_DOWN },
+            { "Space", VK_SPACE }, { "Tab", VK_TAB }, { "Back", VK_BACK }, { "PageUp", VK_PRIOR }, { "PageDown", VK_NEXT },
+        };
+        for (const auto& [n, vk] : keys) { if (n == name) { return vk; } }
+        if (name.size() >= 2 && name[0] == 'F' && std::isdigit((unsigned char)name[1])) {
+            const int n = svtov<int>(name.substr(1));
+            if (n >= 1 && n <= 12) { return VK_F1 + n - 1; }
+        }
+        if (name.starts_with("0x")) { return (int)std::strtol(std::string(name.substr(2)).c_str(), nullptr, 16); }
+        if (name.size() == 1 && std::isalnum((unsigned char)name[0])) { return std::toupper((unsigned char)name[0]); }
+        return 0;
+    }
+}
+
+void Game::ScriptBegin(const fs::path& file, const fs::path& report) {
+    std::error_code ec;
+    Script.Active = true;
+    Script.File = fs::absolute(file, ec);
+    Script.Report = report.empty() ? GetExecutablePath() / "script-report.txt" : report;
+    if (std::ifstream in(Script.File, std::ios::binary); in) {
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.starts_with("\xEF\xBB\xBF")) { line.erase(0, 3); }
+            if (!line.empty() && line.back() == '\r') { line.pop_back(); }
+            const std::string_view trimmed = strtrim(line);
+            if (trimmed.empty() || trimmed.front() == '#') { continue; }
+            Script.Lines.emplace_back(trimmed);
+        }
+    }
+    else {
+        Script.Log.push_back("NG   台本を開けません: " + PathToU8(Script.File));
+        ++Script.Failed;
+    }
+    // ふだんの設定を変えずに動かす: 設定は書かない・音を出さない・窓を出さない・ダイアログで止まらない
+    Config.NoWrite = true;
+    Config.FirstRun = false;
+    Config.MultiBoot = true;
+    Config.FullScreen = false;
+    Config.Exclusive = false;
+    Config.DiscordRPC = false;
+    Config.SongVolume = Config.SEVolume = 0;
+    Config.AutoPlay = false;
+    SetSilentErrors(true);
+}
+
+void Game::ScriptFinish() {
+    std::string out = "\xEF\xBB\xBF";
+    for (const auto& line : Script.Log) { out += line + "\r\n"; }
+    const bool unfinished = Script.At < Script.Lines.size();
+    out += "\r\n" + std::to_string(Script.Checks) + " checks, " + std::to_string(Script.Failed) + " failed"
+        + (unfinished ? " (" + std::to_string(Script.Lines.size() - Script.At) + " 行を残して止まりました)" : std::string()) + "\r\n";
+    std::ofstream file(Script.Report, std::ios::binary | std::ios::trunc);
+    file.write(out.data(), (std::streamsize)out.size());
+    file.close();
+    Script.ExitCode = (Script.Failed > 0 || unfinished || !file.good()) ? 1 : 0;
+    Script.Done = true;
+    EndFlag = true;
+}
+
+// 演奏中の打鍵: 予定の時刻になったキーを 1 回の Proc だけ押す (ウィンドウのキー入力と同じ道を通る)
+void Game::ScriptKeys() {
+    const auto now = SteadyClock::now();
+    for (size_t i = 0; i < Script.KeyUps.size();) {
+        if (now >= Script.KeyUps[i].first) { PostMessageW((HWND)sys::NativeWindow(), WM_KEYUP, (WPARAM)Script.KeyUps[i].second, 1); Script.KeyUps.erase(Script.KeyUps.begin() + (ptrdiff_t)i); }
+        else { ++i; }
+    }
+    if (!Script.Hit) { return; }
+    std::vector<int> released;
+    for (const int key : Script.Pressed) { __gotkeyboardinput[key] = 0; released.push_back(key); }
+    Script.Pressed.clear();
+    if (NowScene != Scene::Playing || MemScene != Scene::Playing || !Chart.NowTime.IsRunning() || Replay.Playing) {
+        if (NowScene != Scene::Playing) { Script.PlannedSong = SIZE_MAX; }
+        return;
+    }
+    const size_t song = Dan.Active ? Dan.SongIndex : 0;
+    auto next = [&] { Script.Random = Script.Random * 1103515245u + 12345u; return (Script.Random >> 8) & 0xFFFF; };
+    auto between = [&](double a, double b) { return a + (b - a) * next() / 65535.0; };
+    if (Script.PlannedSong != song) {
+        Script.PlannedSong = song;
+        Script.Plans.clear();
+        Script.Next = 0;
+        auto first = [](const std::vector<int>& keys) { return keys.empty() ? 0 : keys.front(); };
+        const int don[2] = { first(Config.DonInputLeft), first(Config.DonInputRight) };
+        const int ka[2] = { first(Config.KaInputLeft), first(Config.KaInputRight) };
+        for (const auto& n : Chart.RawNoteDatas) {
+            if (n.IsBranch != BranchType::Null && next() % 3 == 0) { continue; }
+            if (n.NoteType >= '1' && n.NoteType <= '4') {
+                if (next() % 12 == 0) { continue; }         // たまに叩かない
+                const double at = n.AbsTime + (next() % 6 == 0 ? between(-115, 115) : between(-30, 30));
+                const bool isKa = (n.NoteType - '1') % 2 == 1;
+                const int side = (int)(next() % 2);
+                Script.Plans.push_back({ at, isKa ? ka[side] : don[side] });
+                if (n.NoteType >= '3' && next() % 4) { Script.Plans.push_back({ at + between(0, 40), isKa ? ka[1 - side] : don[1 - side] }); }   // 大音符は両手
+            }
+            if (n.NoteType >= '5' && n.NoteType <= '7') {
+                for (double at = n.AbsTime + between(-20, 20); at < n.RollEndTime + 30; at += between(45, 90)) { Script.Plans.push_back({ at, don[next() % 2] }); }
+            }
+        }
+        std::erase_if(Script.Plans, [](const ScriptState::Plan& p) { return p.Key <= 0 || p.Key >= 256; });
+        std::ranges::stable_sort(Script.Plans, {}, &ScriptState::Plan::At);
+    }
+    const double time = ChartNowTime(1000);
+    while (Script.Next < Script.Plans.size() && Script.Plans[Script.Next].At <= time) {
+        const int key = Script.Plans[Script.Next].Key;
+        // 直前の Proc で押したキーは、いったん離してから押す (押しっぱなしだと 1 回にしか数えない)
+        if (std::ranges::find(released, key) != released.end() || std::ranges::find(Script.Pressed, key) != Script.Pressed.end()) { break; }
+        __gotkeyboardinput[key] = 1;
+        Script.Pressed.push_back(key);
+        ++Script.Next;
+    }
+}
+
+// 1 行を進める。待っている間は false を返す (時間切れは呼ぶ側で調べる)
+bool Game::ScriptLine(const std::string& line, double elapsed) {
+    std::istringstream in(line);
+    std::string op, a;
+    in >> op >> a;
+    std::string rest;
+    std::getline(in >> std::ws, rest);
+    auto check = [&](bool ok, const std::string& detail) {
+        ++Script.Checks;
+        if (!ok) { ++Script.Failed; }
+        Script.Log.push_back(std::string(ok ? "ok   " : "NG   ") + line + (detail.empty() ? "" : "  (" + detail + ")"));
+    };
+    auto fail = [&](const std::string& why) { ++Script.Failed; Script.Log.push_back("NG   " + line + "  (" + why + ")"); };
+    auto settled = [&](Scene scene) { return NowScene == scene && MemScene == scene && !Fade.PendingScene; };
+    auto chartCount = [&] {
+        std::function<size_t(const BoxData&)> count = [&](const BoxData& box) -> size_t {
+            if (!box.IsGenre()) { return 1; }
+            size_t n = 0;
+            for (const auto& child : box.GetGenre()->Datas) { n += count(*child); }
+            return n;
+        };
+        size_t n = 0;
+        for (const auto& box : TempBoxDatas) { n += count(*box); }
+        return n;
+    };
+
+    if (op == "wait") {
+        const auto scene = SceneByName(a);
+        if (!scene) { fail("場面の名前が違います"); return true; }
+        return settled(*scene) && elapsed > 0.3;
+    }
+    if (op == "goto") {
+        const auto scene = SceneByName(a);
+        if (!scene) { fail("場面の名前が違います"); return true; }
+        PrevScene = NowScene;
+        NowScene = *scene;
+        return true;
+    }
+    if (op == "key") {
+        const int vk = KeyByName(a);
+        if (vk <= 0) { fail("キーの名前が違います"); return true; }
+        PostMessageW((HWND)sys::NativeWindow(), WM_KEYDOWN, (WPARAM)vk, 1);
+        Script.KeyUps.push_back({ SteadyClock::now() + std::chrono::milliseconds(80), vk });
+        Script.Hold = SteadyClock::now() + std::chrono::milliseconds(300);
+        return true;
+    }
+    if (op == "sleep") { return elapsed >= svtov<double>(a); }
+    if (op == "loaded") { return !CatalogLoading() && elapsed > 0.1; }
+    if (op == "select") {
+        if (CatalogLoading() && TempBoxDatas.empty()) { return false; }
+        const std::string title = rest.empty() ? a : a + " " + rest;
+        for (auto& box : TempBoxDatas) { if (box->IsGenre()) { box->GetGenre()->IsOpen = true; } }
+        BoxDatasUpdate();
+        for (int i = 0; i < (int)BoxDatas.size(); ++i) {
+            if (!BoxDatas[i]->IsGenre() && BoxDatas[i]->GetChart()->Title == title) { BoxDataIndex = i; return true; }
+        }
+        if (elapsed < 5) { return false; }      // 一覧に入るのを少し待つ
+        fail("一覧にありません");
+        return true;
+    }
+    if (op == "course") { CourseIndex = (size_t)std::clamp(svtov<int>(a), 0, (int)CourseType::Count - 1); return true; }
+    if (op == "play") { PrevScene = NowScene; NowScene = Scene::Loading; return true; }
+    if (op == "hit") { Script.Hit = a == "on"; Script.PlannedSong = SIZE_MAX; return true; }
+    if (op == "playing") { return settled(Scene::Playing) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > svtov<double>(a); }
+    if (op == "dan") { return settled(Scene::Playing) && Dan.Active && (int)Dan.SongIndex == svtov<int>(a) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > 300; }
+    if (op == "reload") { ReloadCharts("譜面を読み直しました"); return true; }
+    if (op == "write") {
+        const fs::path path = GetExecutablePath() / U8ToPath(a);
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        std::ofstream out(path, std::ios::binary);
+        out << "TITLE:" << rest << "\nBPM:120\nWAVE:a.ogg\nCOURSE:Oni\nLEVEL:3\n#START\n1111,\n#END\n";
+        if (!out) { fail("書けません"); }
+        return true;
+    }
+    if (op == "import") {
+        if (ImportTask.valid()) { return false; }
+        std::istringstream args(rest);
+        std::string folder;
+        args >> folder;
+        const fs::path dest = GetExecutablePath() / U8ToPath(folder);
+        std::error_code ec;
+        fs::create_directories(dest, ec);
+        ImportStart({ PathToU8(Script.File.parent_path() / U8ToPath(a)) }, dest, {});
+        return true;
+    }
+    if (op == "imported") { return !ImportTask.valid() && elapsed > 0.1; }
+    if (op == "replay") {
+        ReplayPanelOpen(a);
+        if (Replay.List.empty()) { fail("リプレイがありません"); return true; }
+        ReplayStart(Replay.List.front().Path, false);
+        if (!Replay.Pending) { fail("始められません: " + Replay.Message); }
+        return true;
+    }
+    if (op == "log") {
+        std::string judged;
+        if (!Chart.Judge.empty()) {     // 演奏する前は空
+            const auto& judge = Chart.Judge[0];
+            judged = " / 良 " + std::to_string(judge.Good) + " 可 " + std::to_string(judge.Ok) + " 不可 " + std::to_string(judge.Bad) + " スコア " + std::to_string(judge.Score);
+        }
+        Script.Log.push_back("     " + a + ": 場面 " + std::string(magic_enum::enum_name(NowScene)) + " / 譜面 " + std::to_string(chartCount())
+            + judged + (SelectMessage.empty() ? "" : " / お知らせ [" + SelectMessage + "]"));
+        return true;
+    }
+    if (op == "expect") {
+        std::istringstream args(rest);
+        std::string b, c;
+        args >> b >> c;
+        if (a == "song") {
+            const bool ok = Chart.SongData.Handle != -1 && snd::Data(Chart.SongData.Handle) != nullptr;
+            check(ok, ok ? PathToU8(U8ToPath(Chart.SongData.FilePath).filename()) : "音源を読めていません: " + Chart.SongData.FilePath);
+        }
+        else if (a == "charts") {
+            if (CatalogLoading()) { return false; }
+            check(chartCount() == (size_t)svtov<int>(b), std::to_string(chartCount()) + " 譜面");
+        }
+        else if (a == "best") {
+            const auto best = ScoreDataLoad(GetExecutablePath() / U8ToPath(b), svtov<int>(c));
+            check(best.Score > 0, "スコア " + std::to_string(best.Score) + " / 王冠 " + std::to_string(best.Crown));
+        }
+        else if (a == "replays") {
+            ReplayPanelOpen(b);
+            const size_t count = Replay.List.size();
+            Replay.Open = false;
+            check(count == (size_t)svtov<int>(c), std::to_string(count) + " 本");
+        }
+        else if (a == "message") {
+            const std::string want = rest.substr(std::min(rest.size(), b.size())).empty() ? b : rest;
+            check(SelectMessage.find(want) != std::string::npos, "[" + SelectMessage + "]");
+        }
+        else if (a == "file") {
+            std::error_code ec;
+            check(fs::is_regular_file(GetExecutablePath() / U8ToPath(rest), ec), "");
+        }
+        else if (a == "noproblem") {
+            std::string errors;
+            for (const auto& e : TakeSilentErrors()) { errors += (errors.empty() ? "" : " / ") + e; }
+            const bool notes = std::ranges::any_of(Script.Log, [](const std::string& l) { return l.starts_with("note "); });
+            check(errors.empty() && !notes, errors);
+        }
+        else { fail("expect の種類が違います"); }
+        return true;
+    }
+    fail("命令が違います");
+    return true;
+}
+
+void Game::ScriptTick() {
+    if (!Script.Active || Script.Done) { return; }
+    ScriptKeys();
+    const auto now = SteadyClock::now();
+    if (now < Script.Hold) { return; }
+    if (Script.At >= Script.Lines.size()) {
+        ScriptFinish();
+        return;
+    }
+    if (Script.Fresh) { Script.LineStarted = now; Script.Fresh = false; }
+    const double elapsed = std::chrono::duration<double>(now - Script.LineStarted).count();
+    const std::string& line = Script.Lines[Script.At];
+    if (!ScriptLine(line, elapsed)) {
+        if (elapsed > 60) {
+            ++Script.Failed;
+            Script.Log.push_back("NG   " + line + "  (時間切れ: 場面 " + std::string(magic_enum::enum_name(NowScene)) + ")");
+            ScriptFinish();
+        }
+        return;
+    }
+    ++Script.At;
+    Script.Fresh = true;
+    if (Script.Hold < now) { Script.Hold = now + std::chrono::milliseconds(100); }
+}
+
+#endif
