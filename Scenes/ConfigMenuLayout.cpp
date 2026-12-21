@@ -175,6 +175,13 @@ auto Game::ReadPointer() -> PointerState {
         middle = (buttons & sys::MouseMiddle) != 0;
     }
     pt.Wheel = Input::GetInstance().GetMouseWheel();
+    if (Script.Mouse && !Script.MouseMessages) {     // 台本どおりに動かしている (System/ScriptTest.cpp)
+        pt.X = Script.MouseX;
+        pt.Y = Script.MouseY;
+        pt.Left = (Script.MouseButtons & sys::MouseLeft) != 0;
+        right = (Script.MouseButtons & sys::MouseRight) != 0;
+        middle = false;
+    }
 #else
     // タッチ: 指を離した時に (動かしていなければ) タップ = 左クリック。指を動かすとスクロール (ホイール)、
     // 動かさずに長く押すと右クリック (消す・外す)

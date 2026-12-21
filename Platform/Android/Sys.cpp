@@ -278,6 +278,7 @@ namespace sys {
 
     void MousePos(int& x, int& y) { x = (int)MouseX; y = (int)MouseY; }
     int MouseButtons() { return MouseState; }
+    void SetMouseFromMessagesOnly(bool) {}
     int TakeWheel() { const int w = Wheel; Wheel = 0; return w; }
     void ShowCursor(bool) {}
 

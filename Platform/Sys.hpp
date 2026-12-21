@@ -22,6 +22,8 @@ namespace sys {
     enum MouseButton : int { MouseLeft = 1, MouseRight = 2, MouseMiddle = 4 };
     void MousePos(int& x, int& y);
     int MouseButtons();
+    // マウスのボタンをウィンドウの通知だけで決める (実際のボタンの状態で戻さない)。台本どおりに動かす時に、送った通知でクリックするため (Windows のみ)
+    void SetMouseFromMessagesOnly(bool on);
     int TakeWheel();            // 前に呼んでから回した量 (奥が正)
     void ShowCursor(bool show);
 

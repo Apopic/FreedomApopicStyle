@@ -12,9 +12,10 @@ void Game::ReplayRecordInit() {
         if (Replay.Recording) { Replay.Record.Songs.emplace_back(); }
         return;
     }
-    // 自動演奏・テストプレイ・トレーニング・オンラインは残さない
+    // テストプレイ・トレーニング・オンラインは残さない。
+    // オートは打鍵を残さず「オートだった」ことだけを残す (h.Play.AutoPlay。再生する時にオートで演奏し直す)
     Replay.Recording = Config.ReplaySave && !Replay.Playing && !IsMulti && !Editor.Testing && !Calib.Active
-        && !Config.AutoPlay && (!Config.TrainingMode || Chart.IsDanMode());
+        && (!Config.TrainingMode || Chart.IsDanMode());
     Replay.Record = {};
     if (!Replay.Recording) { return; }
     auto& h = Replay.Record.Info;
@@ -38,7 +39,9 @@ void Game::ReplayRecordSave() {
     if (!std::exchange(Replay.Recording, false)) { return; }
     replay::Data data = std::move(Replay.Record);
     Replay.Record = {};
-    if (Chart.AutoUsed || Config.AutoPlay || std::ranges::all_of(data.Songs, [](const auto& s) { return s.empty(); })) { return; }
+    // 途中でオートを切り替えた演奏は、同じように再生できないので残さない。オートでない時は、1 回も叩いていなければ残さない
+    if (data.Info.Play.AutoPlay != Config.AutoPlay || (Chart.AutoUsed && !data.Info.Play.AutoPlay)) { return; }
+    if (!data.Info.Play.AutoPlay && std::ranges::all_of(data.Songs, [](const auto& s) { return s.empty(); })) { return; }
     const auto& judge = Chart.Judge[0];
     auto& h = data.Info;
     h.Score = judge.Score; h.Good = judge.Good; h.Ok = judge.Ok; h.Bad = judge.Bad;
@@ -332,6 +335,7 @@ void Game::ReplayPanelDraw() {
         const char* crown = h.Course == (int)CourseType::Dan ? (h.Crown >= 0 && h.Crown < 4 ? dan[h.Crown] : "") : (h.Crown >= 0 && h.Crown < 5 ? crowns[h.Crown] : "");
         if (*crown) { detail += std::string("  ") + crown; }
         if (h.Play.SongSpeed != 1.0) { detail += "  速さ " + FormatNumber(h.Play.SongSpeed, 2) + " 倍"; }
+        if (h.Play.AutoPlay) { detail += "  オート"; }
         UIText(font, row.L + 12, y2, FitText(detail, font.Handle, row.R - row.L - 24, false), gray);
     }
     if (count > rows) {

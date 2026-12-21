@@ -87,6 +87,9 @@ namespace replay {
 #define X(name) o[#name] = h.Play.name;
         FAS_REPLAY_OPTIONS(X)
 #undef X
+        // オート (打鍵は残さず、再生する時にオートで演奏し直す) と、段位のトレーニング
+        o["AutoPlay"] = h.Play.AutoPlay;
+        o["TrainingMode"] = h.Play.TrainingMode;
         j["Options"] = std::move(o);
         return j.dump(-1, ' ', false, Json::error_handler_t::replace);
     }
@@ -103,6 +106,8 @@ namespace replay {
 #define X(name) h.Play.name = o.value(#name, h.Play.name);
                 FAS_REPLAY_OPTIONS(X)
 #undef X
+                h.Play.AutoPlay = o.value("AutoPlay", false);
+                h.Play.TrainingMode = o.value("TrainingMode", false);
             }
         }
         catch (const Json::exception&) { return std::nullopt; }

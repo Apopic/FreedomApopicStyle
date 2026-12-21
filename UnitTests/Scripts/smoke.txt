@@ -32,6 +32,32 @@ key Esc
 wait SongSelect
 expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 1
 
+# オートの演奏もリプレイに残り (打鍵は残さず、オートだったことを残す)、再生できる
+select 曲🎵髙한
+course 3
+auto on
+play
+playing 500
+wait Result
+log オート
+auto off
+key Esc
+wait SongSelect
+expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 2
+expect auto off
+replay Songs/テスト🎵髙한/曲🎵髙한.tja
+playing 500
+expect song
+expect auto on
+wait Result
+expect bad 0
+log オートの再生
+key Esc
+wait SongSelect
+# 再生が終わったら、オートの設定は元に戻る
+expect auto off
+expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 2
+
 # 段位道場: 2 曲とも音源を読める
 goto DanSelect
 wait DanSelect

@@ -166,6 +166,14 @@ TEST(Replay_RoundTrip) {
     CHECK(back->Info.Chart == d.Info.Chart && back->Info.ChartHash == d.Info.ChartHash && back->Info.Seed == d.Info.Seed && back->Info.Course == 3);
     CHECK(back->Info.Title == d.Info.Title && back->Info.Score == 123456 && back->Info.Accuracy == 91.25 && back->Info.Crown == 2);
     CHECK(back->Info.Play.JudgeGood == 30 && back->Info.Play.SongSpeed == 1.25 && back->Info.Play.JiroChartMode && back->Info.Play.PlayerName == "名前");
+    CHECK(!back->Info.Play.AutoPlay && !back->Info.Play.TrainingMode);
+    // オートの演奏: 打鍵は無く、オートだったことを残す (再生する時にオートで演奏し直す)
+    replay::Data automatic = d;
+    automatic.Info.Play.AutoPlay = true;
+    automatic.Info.Play.TrainingMode = true;
+    automatic.Songs = { {} };
+    const auto autoBack = replay::Decode(replay::Encode(automatic));
+    CHECK(autoBack && autoBack->Info.Play.AutoPlay && autoBack->Info.Play.TrainingMode && autoBack->Songs.size() == 1 && autoBack->Songs[0].empty());
     // 途中で切れたファイル・別のファイルは読まない
     CHECK(!replay::Decode(std::string_view(bytes).substr(0, bytes.size() - 3)));
     CHECK(!replay::Decode("FASREPL1") && !replay::Decode("") && !replay::Decode(std::string(64, 'x')));

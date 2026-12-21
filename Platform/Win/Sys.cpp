@@ -280,7 +280,10 @@ namespace sys {
         gfx::WindowToLogical((float)MouseX, (float)MouseY, lx, ly);
         x = (int)lx; y = (int)ly;
     }
+    static bool MessagesOnly = false;
+    void SetMouseFromMessagesOnly(bool on) { MessagesOnly = on; }
     int MouseButtons() {
+        if (MessagesOnly) { return ButtonsDown; }
         // ウィンドウの外で離して通知が来なかったボタンは、実際の状態で戻す
         if ((ButtonsDown & MouseLeft) && !(GetAsyncKeyState(PhysicalButton(VK_LBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseLeft; }
         if ((ButtonsDown & MouseRight) && !(GetAsyncKeyState(PhysicalButton(VK_RBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseRight; }

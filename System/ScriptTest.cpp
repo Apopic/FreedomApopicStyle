@@ -12,6 +12,7 @@
 //   course <番号>          コース (0 かんたん ～ 3 おに)
 //   play                   選んだ譜面の演奏を始める
 //   hit on|off             演奏中、人が叩いたように打鍵する (少しずれる・たまに外す。種は固定)
+//   auto on|off            オートプレイ
 //   playing <ミリ秒>        演奏がその時刻を過ぎるまで待つ
 //   dan <番号>             段位道場のその曲 (0 から) を演奏し始めるまで待つ
 //   reload                 曲の一覧を読み直す (画面を止めずに)
@@ -26,11 +27,22 @@
 //   expect message <文字>            選曲画面のお知らせにその文字が入っている
 //   expect noproblem                 お知らせ (ReportProblem) が出ていない
 //   expect file <パス>               そのファイルがある (ゲームのフォルダから)
+//   expect bad <数>                  直前の演奏の不可の数
+//   expect auto on|off               オートプレイの設定
 //   log <見出し>            今の状態を結果に書く
+//   click <x> <y> [right]  その位置をクリックする (スキンの解像度の座標)
+//   editor <パス>           譜面制作でその譜面を開く (パスはゲームのフォルダから)
+//   note <小節> <位置> [right]  譜面制作で、その小節のその位置 (グリッドの何番目か) をクリックする
+//   button <絵の名前> [音符]  譜面制作のボタンをクリックする (Undo / Redo / Play / Stop / Note 1 など。EditorIcon の名前)
+//   mouse messages|direct  クリックの送り方 (messages: ウィンドウの通知として送る。本物のマウスと同じ道を通る / direct: 押した状態を直接作る。既定)
+//   fps <見出し>            前の fps からの 1 秒あたりのフレーム数を結果に書く
+//   framerate <数>          フレームの上限 (0 なら上限なし)。垂直同期と高速入力は切る (測る時に)
+//   repeat <回数> … end     間の行をその回数くり返す (台本を読む時に展開する)
 #include "../Game.hpp"
 #include <sstream>
 
 #ifndef __ANDROID__
+#include <psapi.h>
 
 namespace {
     using SteadyClock = std::chrono::steady_clock;
@@ -72,6 +84,24 @@ void Game::ScriptBegin(const fs::path& file, const fs::path& report) {
             if (trimmed.empty() || trimmed.front() == '#') { continue; }
             Script.Lines.emplace_back(trimmed);
         }
+        // repeat <回数> … end を展開する (入れ子もできる)
+        std::function<std::vector<std::string>(size_t&, bool)> expand = [&](size_t& i, bool inner) {
+            std::vector<std::string> out;
+            while (i < Script.Lines.size()) {
+                const std::string line = Script.Lines[i++];
+                if (line == "end" && inner) { return out; }
+                if (line.starts_with("repeat ")) {
+                    const int count = std::clamp(svtov<int>(std::string_view(line).substr(7)), 0, 100000);
+                    const auto body = expand(i, true);
+                    for (int n = 0; n < count; ++n) { out.insert(out.end(), body.begin(), body.end()); }
+                    continue;
+                }
+                out.push_back(line);
+            }
+            return out;
+        };
+        size_t first = 0;
+        Script.Lines = expand(first, false);
     }
     else {
         Script.Log.push_back("NG   台本を開けません: " + PathToU8(Script.File));
@@ -218,6 +248,7 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
     }
     if (op == "course") { CourseIndex = (size_t)std::clamp(svtov<int>(a), 0, (int)CourseType::Count - 1); return true; }
     if (op == "play") { PrevScene = NowScene; NowScene = Scene::Loading; return true; }
+    if (op == "auto") { Config.AutoPlay = a == "on"; return true; }
     if (op == "hit") { Script.Hit = a == "on"; Script.PlannedSong = SIZE_MAX; return true; }
     if (op == "playing") { return settled(Scene::Playing) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > svtov<double>(a); }
     if (op == "dan") { return settled(Scene::Playing) && Dan.Active && (int)Dan.SongIndex == svtov<int>(a) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > 300; }
@@ -250,6 +281,76 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         if (!Replay.Pending) { fail("始められません: " + Replay.Message); }
         return true;
     }
+    if (op == "button") {
+        if (Script.Mouse) { return false; }
+        if (NowScene != Scene::Editor || !Editor.Open) { fail("譜面制作を開いていません"); return true; }
+        for (const auto& b : EditorButtons()) {
+            if (magic_enum::enum_name(b.Icon) != a || (b.Icon == EditorIcon::Note && (rest.empty() || b.Note != rest.front()))) { continue; }
+            Script.Mouse = true;
+            Script.MouseX = (int)std::lround((b.Rect.L + b.Rect.R) * 0.5f);
+            Script.MouseY = (int)std::lround((b.Rect.T + b.Rect.B) * 0.5f);
+            Script.MouseButtons = sys::MouseLeft;
+            Script.MouseFrames = 2;
+            return true;
+        }
+        fail("そのボタンがありません");
+        return true;
+    }
+    if (op == "click" || op == "note") {
+        if (Script.Mouse) { return false; }     // 前のクリックが終わるまで待つ
+        std::istringstream args(rest);
+        std::string b, c;
+        args >> b >> c;
+        int x = 0, y = 0;
+        if (op == "click") { x = svtov<int>(a); y = svtov<int>(b); }
+        else {
+            const int measure = svtov<int>(a), slot = svtov<int>(b);
+            const int row = EditorMeasureRow(measure);
+            if (NowScene != Scene::Editor || !Editor.Open || row < 0) { fail("その小節が見えていません"); return true; }
+            const UIRect lane = EditorLane(row);
+            x = (int)std::lround(EditorX(lane, (slot + 0.5) / std::max(EditorDivOf(measure), 1)));
+            y = (int)std::lround((lane.T + lane.B) * 0.5f);
+        }
+        Script.Mouse = true;
+        Script.MouseX = x;
+        Script.MouseY = y;
+        Script.MouseButtons = (op == "click" ? b == "right" || c == "right" : c == "right") ? sys::MouseRight : sys::MouseLeft;
+        Script.MouseFrames = 2;
+        return true;
+    }
+    if (op == "editor") {
+        if (!EditorOpen(GetExecutablePath() / U8ToPath(a))) { fail("開けません: " + Editor.Message); return true; }
+        EditorReturnScene = NowScene;
+        NowScene = Scene::Editor;
+        return true;
+    }
+    if (op == "mouse") {
+        Script.MouseMessages = a == "messages";
+        sys::SetMouseFromMessagesOnly(Script.MouseMessages);
+        return true;
+    }
+    if (op == "framerate") {
+        Config.FrameRate = std::clamp(svtov<int>(a), 0, 1000);
+        Config.WaitVSync = false;
+        Config.FastInput = false;
+        gfx::SetVSync(false);
+        return true;
+    }
+    if (op == "fps") {
+        const auto now = SteadyClock::now();
+        const double seconds = std::chrono::duration<double>(now - Script.FramesFrom).count();
+        if (Script.FramesFrom != SteadyClock::time_point{} && seconds > 0) {
+            char text[64];
+            std::snprintf(text, sizeof(text), "%.0f fps (%.2f ms)", Script.Frames / seconds, seconds * 1000.0 / std::max<size_t>(Script.Frames, 1));
+            PROCESS_MEMORY_COUNTERS memory{};
+            memory.cb = sizeof(memory);
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory));
+            Script.Log.push_back("     " + a + ": " + text + " / 元に戻す " + std::to_string(Editor.Undo.size()) + " / メモリ " + std::to_string(memory.WorkingSetSize >> 20) + " MB");
+        }
+        Script.Frames = 0;
+        Script.FramesFrom = now;
+        return true;
+    }
     if (op == "log") {
         std::string judged;
         if (!Chart.Judge.empty()) {     // 演奏する前は空
@@ -257,7 +358,8 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
             judged = " / 良 " + std::to_string(judge.Good) + " 可 " + std::to_string(judge.Ok) + " 不可 " + std::to_string(judge.Bad) + " スコア " + std::to_string(judge.Score);
         }
         Script.Log.push_back("     " + a + ": 場面 " + std::string(magic_enum::enum_name(NowScene)) + " / 譜面 " + std::to_string(chartCount())
-            + judged + (SelectMessage.empty() ? "" : " / お知らせ [" + SelectMessage + "]"));
+            + judged + (Config.AutoPlay ? " / オート" : "") + (Replay.Playing ? " / リプレイ " + Replay.Source.Info.Date + (Replay.Source.Info.Play.AutoPlay ? " (オート)" : "") : std::string())
+            + (SelectMessage.empty() ? "" : " / お知らせ [" + SelectMessage + "]"));
         return true;
     }
     if (op == "expect") {
@@ -286,6 +388,13 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
             const std::string want = rest.substr(std::min(rest.size(), b.size())).empty() ? b : rest;
             check(SelectMessage.find(want) != std::string::npos, "[" + SelectMessage + "]");
         }
+        else if (a == "bad") {
+            const uint64_t bad = Chart.Judge.empty() ? 0 : Chart.Judge[0].Bad;
+            check(bad == (uint64_t)svtov<int>(b), "不可 " + std::to_string(bad));
+        }
+        else if (a == "auto") {
+            check(Config.AutoPlay == (b == "on"), Config.AutoPlay ? "オート" : "オートでない");
+        }
         else if (a == "file") {
             std::error_code ec;
             check(fs::is_regular_file(GetExecutablePath() / U8ToPath(rest), ec), "");
@@ -306,6 +415,30 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
 void Game::ScriptTick() {
     if (!Script.Active || Script.Done) { return; }
     ScriptKeys();
+    if (Script.Mouse && Script.MouseMessages) {
+        // ウィンドウの通知で送る: 移動 → 押す → (2 回の後) 離す → (2 回の後) 終わり
+        HWND hwnd = (HWND)sys::NativeWindow();
+        float wx = 0, wy = 0;
+        gfx::LogicalToWindow((float)Script.MouseX, (float)Script.MouseY, wx, wy);
+        const LPARAM at = MAKELPARAM((int)std::lround(wx), (int)std::lround(wy));
+        const bool right = (Script.MouseButtons & sys::MouseRight) != 0;
+        if (Script.MouseFrames == 2 && Script.MouseButtons != 0) {
+            PostMessageW(hwnd, WM_MOUSEMOVE, 0, at);
+            PostMessageW(hwnd, right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN, right ? MK_RBUTTON : MK_LBUTTON, at);
+        }
+        if (--Script.MouseFrames <= 0) {
+            if (Script.MouseButtons != 0) {
+                PostMessageW(hwnd, right ? WM_RBUTTONUP : WM_LBUTTONUP, 0, at);
+                Script.MouseButtons = 0;
+                Script.MouseFrames = 2;
+            }
+            else { Script.Mouse = false; }
+        }
+    }
+    else if (Script.Mouse && --Script.MouseFrames <= 0) {
+        if (Script.MouseButtons != 0) { Script.MouseButtons = 0; Script.MouseFrames = 2; }     // 押した後、2 回は離した状態を見せる
+        else { Script.Mouse = false; }
+    }
     const auto now = SteadyClock::now();
     if (now < Script.Hold) { return; }
     if (Script.At >= Script.Lines.size()) {
@@ -325,6 +458,7 @@ void Game::ScriptTick() {
     }
     ++Script.At;
     Script.Fresh = true;
+    if (Script.Failed >= 10) { Script.Log.push_back("NG が 10 個になったので止めます"); ScriptFinish(); return; }
     if (Script.Hold < now) { Script.Hold = now + std::chrono::milliseconds(100); }
 }
 

@@ -1,6 +1,9 @@
 ﻿#include "../Game.hpp"
 
 #include "../Library/DebugText.hpp"
+#ifndef __ANDROID__
+#include <psapi.h>
+#endif
 
 bool Game::Init() {
 
@@ -120,6 +123,7 @@ void Game::UpdateSceneFade() {
 }
 
 void Game::Draw() {
+    ++Script.Frames;        // 台本の fps で数える
 
     // 目標の 1 フレームの長さ: 垂直同期ならリフレッシュレート、FPS の上限があればその値 (上限なしは数えない)
     const double framePeriod = Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
@@ -275,6 +279,15 @@ void Game::Draw() {
                 std::snprintf(debugText, sizeof(debugText), "FPS:%llu (max %.1fms / 1 frame %.1fms / late %d)\nTPS:%.0f\nDrawTime:%.12lf\nRenderer:%s\nAudio:%s", NowFPS, FpsCounter.LastMaxGapMs, framePeriod, FpsCounter.LastDrops, NowTPS, NowDrawTime, renderer.c_str(), snd::DeviceDescription());
             }
             DebugOverlayText = debugText;
+#ifndef __ANDROID__
+            if (NowScene == Scene::Editor) {
+                // 譜面制作が重くなった時の手がかり: 使っているメモリと、元に戻す履歴の数
+                PROCESS_MEMORY_COUNTERS memory{};
+                memory.cb = sizeof(memory);
+                K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory));
+                DebugOverlayText += "\nMemory:" + std::to_string(memory.WorkingSetSize >> 20) + "MB\nUndo:" + std::to_string(Editor.Undo.size()) + " / Redo:" + std::to_string(Editor.Redo.size());
+            }
+#endif
         }
         debugtext::Draw(txt::DefaultFont(), 0, 0, DebugOverlayText, gfx::Rgb(255, 255, 255));
     }

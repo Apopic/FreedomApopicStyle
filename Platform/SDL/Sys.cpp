@@ -146,6 +146,7 @@ namespace sys {
     void Delay(int ms) { SDL_Delay((Uint32)std::max(ms, 0)); }
 
     void MousePos(int& x, int& y) { x = (int)MouseX; y = (int)MouseY; }
+    void SetMouseFromMessagesOnly(bool) {}
     int MouseButtons() {
         const SDL_MouseButtonFlags f = SDL_GetMouseState(nullptr, nullptr);
         return ((f & SDL_BUTTON_LMASK) ? MouseLeft : 0) | ((f & SDL_BUTTON_RMASK) ? MouseRight : 0) | ((f & SDL_BUTTON_MMASK) ? MouseMiddle : 0);

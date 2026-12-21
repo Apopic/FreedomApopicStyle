@@ -23,6 +23,13 @@
         std::vector<int> Pressed;           // 1 回の Proc だけ押しておくキー
         std::vector<std::pair<std::chrono::steady_clock::time_point, int>> KeyUps;
         uint32_t Random = 1234;
+        // マウス (click): 押している間は ReadPointer がこの位置とボタンを返す
+        bool Mouse = false;
+        bool MouseMessages = false;         // mouse messages: クリックをウィンドウの通知として送る (本物のマウスと同じ道)
+        int MouseX = 0, MouseY = 0, MouseButtons = 0, MouseFrames = 0;
+        // フレームの速さ (fps): 前回の fps からのフレーム数と時間
+        size_t Frames = 0;
+        std::chrono::steady_clock::time_point FramesFrom{};
     } Script;
 #ifndef __ANDROID__
     void ScriptBegin(const fs::path& file, const fs::path& report);
