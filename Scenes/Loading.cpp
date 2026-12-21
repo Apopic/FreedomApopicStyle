@@ -14,7 +14,7 @@ void Game::SetSpeed() {
 
 #ifndef __ANDROID__
     if (!Chart.OriginalData.MoviePath.empty() && !Chart.Movie.IsLoaded()) {
-        Chart.Movie.Load(Chart.OriginalData.MoviePath.string(), SongSpeed);
+        Chart.Movie.Load(PathToU8(Chart.OriginalData.MoviePath), SongSpeed);
     }
 #endif
 
@@ -99,7 +99,7 @@ bool Game::RequiresJiroTiming(const std::vector<std::string_view>& lines) {
 
 bool Game::AskTemporaryJiroMode() {
 #ifndef __ANDROID__
-    const bool yes=MessageBox(((HWND)sys::NativeWindow()),"HBSCROLL / BMSCROLL を含む譜面です。\n今回のプレイだけ JiroChartMode を ON にしますか？\n終了後は元の設定へ戻ります。","JiroChartMode の確認",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1)==IDYES;
+    const bool yes=MessageBoxU8(sys::NativeWindow(),"HBSCROLL / BMSCROLL を含む譜面です。\n今回のプレイだけ JiroChartMode を ON にしますか？\n終了後は元の設定へ戻ります。","JiroChartMode の確認",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON1)==IDYES;
     Input::GetInstance().ResyncKeys();return yes;
 #else
     bool previous=true;
@@ -911,7 +911,7 @@ RollType = '\0'
     ((void)0);
     if (!Chart.IsDanMode()) {
         if (!OnlineGuest) {
-            Chart.SongData.Load(LoadData.SongPath.string());
+            Chart.SongData.Load(PathToU8(LoadData.SongPath));
         }
         else {
             Chart.SongData.Load(Online.Song->Audio.data(), Online.Song->Audio.size());
@@ -927,7 +927,7 @@ RollType = '\0'
             Dan.NextSongIndex = SIZE_MAX;
         }
         else {
-            Chart.SongData.Load(LoadData.DanSongs[Dan.SongIndex].WavePath.string());
+            Chart.SongData.Load(PathToU8(LoadData.DanSongs[Dan.SongIndex].WavePath));
         }
     }
     // 音源を読めなくても演奏はできるので、止めずに知らせる
@@ -969,7 +969,7 @@ RollType = '\0'
             std::vector<uint8_t> audiobytes = FileToMem(LoadData.SongPath);
             if (chartbytes.empty() || audiobytes.empty() || chartbytes.size() > fasnet::MaxChartSize || audiobytes.size() > fasnet::MaxAudioSize) {
 #ifndef __ANDROID__
-                MessageBox(NULL, TEXT("譜面または音源を読み込めない (または大きすぎる) ため配布できません。"), TEXT("エラー"), MB_ICONERROR);
+                MessageBoxU8(nullptr, "譜面または音源を読み込めない (または大きすぎる) ため配布できません。", "エラー", MB_ICONERROR);
 #else
                 ShowToast("譜面または音源を読み込めない (または大きすぎる) ため配布できません。");
 #endif

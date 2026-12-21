@@ -93,6 +93,27 @@
     <ClCompile Include="Scenes\ConfigMenu.cpp">
       <Filter>ソース ファイル\Scenes</Filter>
     </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuText.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuItems.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuFolders.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuLayout.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuActions.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuAdjust.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
+    <ClCompile Include="Scenes\ConfigMenuDraw.cpp">
+      <Filter>ソース ファイル\Scenes</Filter>
+    </ClCompile>
     <ClCompile Include="Scenes\Editor.cpp">
       <Filter>ソース ファイル\Scenes</Filter>
     </ClCompile>
@@ -232,6 +253,7 @@
     <ClInclude Include="Library\EditorLayout.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\JiroNumber.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\SafeFile.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
+    <ClInclude Include="Library\PathText.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\Gamepad.hpp"><Filter>ヘッダー ファイル</Filter></ClInclude>
     <ClInclude Include="Library\ExMath.hpp">
       <Filter>ヘッダー ファイル</Filter>

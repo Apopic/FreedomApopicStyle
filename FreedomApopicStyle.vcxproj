@@ -136,6 +136,13 @@
     <ClCompile Include="System\HitStatistics.cpp" />
     <ClCompile Include="System\ConfigRecommendations.cpp" />
     <ClCompile Include="Scenes\ConfigMenu.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuText.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuItems.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuFolders.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuLayout.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuActions.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuAdjust.cpp" />
+    <ClCompile Include="Scenes\ConfigMenuDraw.cpp" />
     <ClCompile Include="Scenes\Editor.cpp" />
     <ClCompile Include="Scenes\EditorFile.cpp" />
     <ClCompile Include="Scenes\EditorCheck.cpp" />
@@ -172,6 +179,7 @@
     <ClInclude Include="Library\EditorLayout.hpp" />
     <ClInclude Include="Library\JiroNumber.hpp" />
     <ClInclude Include="Library\SafeFile.hpp" />
+    <ClInclude Include="Library\PathText.hpp" />
     <ClInclude Include="Library\Gamepad.hpp" />
     <ClInclude Include="Library\PreviewRoll.hpp" />
     <ClInclude Include="Library\ExString.hpp" />

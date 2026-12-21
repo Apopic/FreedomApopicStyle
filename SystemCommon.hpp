@@ -11,6 +11,10 @@ std::string GetInputText(std::string theme = "", std::string initial = "", bool*
 bool AskYesNo(const std::string& title, const std::string& message);
 #endif
 void ShowErrorDialog(const std::string& text);
+#ifndef __ANDROID__
+// UTF-8 の文字列でメッセージボックスを出す (この PC の文字コードに左右されず、壊れた文字でも止まらない)。戻り値は MessageBox と同じ
+int MessageBoxU8(void* owner, const std::string& text, const std::string& caption, unsigned int flags);
+#endif
 // ダイアログを出さずに、内容をためておく (画面なしで動かす時)
 void SetSilentErrors(bool on);
 std::vector<std::string> TakeSilentErrors();
@@ -405,7 +409,7 @@ public:
             found.push_back(
                 SkinInfo{
                         data["Info"].value("Name", std::string()),
-                        it->path().string()
+                        pathtext::ToU8(it->path())
                 }
             );
         }
@@ -458,7 +462,7 @@ public:
             for (auto it=node.begin();it!=node.end();++it) {
                 if (it.key()=="FilePath" && it->is_string() && !it->get_ref<const std::string&>().empty()) {
                     const auto value=it->get<std::string>();
-                    const auto path=directory/fs::path(std::u8string(value.begin(),value.end()));
+                    const auto path=directory/pathtext::FromU8(value);
                     std::error_code ec;
                     if (!fs::is_regular_file(path,ec) || ec) {
                         const auto key=catalog::Key(path);
@@ -497,14 +501,14 @@ public:
         }
         else { throw std::runtime_error("指定したスキンが見つかりません"); }
 
-        const fs::path configPath = GetExecutablePath() / FilePath;
+        const fs::path configPath = GetExecutablePath() / pathtext::FromU8(FilePath);
         std::ifstream ifs(configPath);
         json data = json::parse(ifs, nullptr, false);
         ifs.close();
         if (data.is_discarded() || !data.is_object()) { throw std::runtime_error("skinconfig.json の書式が正しくありません"); }
 
         const fs::path skinDirectory = configPath.parent_path();
-        const auto utf8Directory = skinDirectory.generic_u8string();
+        const std::string utf8Directory = pathtext::ToU8Generic(skinDirectory);
         const std::string SkinDir = std::string(utf8Directory.begin(), utf8Directory.end()) + '/';
         CheckAssetFiles(data, skinDirectory);
         const json& Infodata = data.at("Info");
@@ -551,7 +555,7 @@ public:
         auto validate = [this,&validators,&skinDirectory](auto* resource,const json& node) {
             if (!RequireFiles || !node.is_object() || !node.contains("FilePath") || !node["FilePath"].is_string() || node["FilePath"].template get<std::string>().empty()) { return; }
             const auto value=node["FilePath"].template get<std::string>();
-            if (MissingAssets.contains(catalog::Key(skinDirectory/fs::path(std::u8string(value.begin(),value.end()))))) { return; }
+            if (MissingAssets.contains(catalog::Key(skinDirectory/pathtext::FromU8(value)))) { return; }
             validators.push_back([resource] {
                 if constexpr (requires { resource->Handles; }) {
                     if (resource->Handles.empty()) { return false; }
@@ -773,7 +777,7 @@ public:
             fs::path path = skinDirectory.parent_path()/"Default"/"Image"/"Playing"/"PauseMenu"/name;
             std::error_code ec;
             if (!fs::is_regular_file(path, ec)) { path = GetExecutablePath()/"Skins"/"Default"/"Image"/"Playing"/"PauseMenu"/name; }
-            const auto utf8 = path.generic_u8string();
+            const std::string utf8 = pathtext::ToU8Generic(path);
             image.Load(std::string(utf8.begin(), utf8.end()));
             const float sx = Info.Resolution.X/1280.0f, sy = Info.Resolution.Y/720.0f;
             image.Pos = {x*sx, y*sy}; image.Size = {w*sx, h*sy};

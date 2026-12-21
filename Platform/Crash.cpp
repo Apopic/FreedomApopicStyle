@@ -2,6 +2,7 @@
 // 落ちた後は、メモリの確保やロックをすると止まってしまうことがある。なるべく先に用意しておき、
 // 確実に書けるもの (理由・場所) から順に書く。
 #include "Crash.hpp"
+#include "../Library/PathText.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -109,9 +110,9 @@ namespace crash {
 
         // この機能が作った名前 (20261220_123456.txt) か
         bool IsLog(const fs::path& path) {
-            const auto name = path.filename().u8string();
-            return path.extension() == ".txt" && name.size() >= 19 && name[8] == u8'_'
-                && std::all_of(name.begin(), name.begin() + 8, [](char8_t c) { return c >= u8'0' && c <= u8'9'; });
+            const std::string name = pathtext::ToU8(path.filename());
+            return path.extension() == ".txt" && name.size() >= 19 && name[8] == '_'
+                && std::all_of(name.begin(), name.begin() + 8, [](char c) { return c >= '0' && c <= '9'; });
         }
 
         void RemoveOld() {
@@ -657,7 +658,7 @@ namespace crash {
         }
         std::error_code ec;
         fs::remove(Directory / "notice", ec);
-        const fs::path path = Directory / fs::path(name).filename();
+        const fs::path path = Directory / pathtext::FromU8(name).filename();
         return IsLog(path) && fs::is_regular_file(path, ec) ? path : fs::path();
     }
 }

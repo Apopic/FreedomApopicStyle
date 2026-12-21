@@ -139,7 +139,7 @@ void Game::Draw() {
         // last presented frame instead of drawing an invalid previous scene.
         Fade.DrawPrevious(Skin);
         Fade.Draw(Skin);
-        if (Fade.FullBlackAt && CatalogLoading() && (*Fade.PendingScene == Scene::SongSelect || *Fade.PendingScene == Scene::DanSelect)) { DrawCatalogWait(); }
+        if (Fade.FullBlackAt && CatalogLoading() && (*Fade.PendingScene == Scene::SongSelect || *Fade.PendingScene == Scene::DanSelect) && !CatalogHasCharts(*Fade.PendingScene == Scene::DanSelect)) { DrawCatalogWait(); }
         return;
     }
     if (NowScene != MemScene) {
@@ -474,7 +474,7 @@ void Game::ShowCrashNotice() {
     if (log.empty()) { return; }
     const std::string text = "前回はエラーで終了しました。その時の記録を残してあります。\ncrash/" + PathToU8(log.filename());
 #ifndef __ANDROID__
-    if (MessageBoxA((HWND)sys::NativeWindow(), (text + "\n\nフォルダを開きますか？").c_str(), "FreedomApopicStyle", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+    if (MessageBoxU8(sys::NativeWindow(), text + "\n\nフォルダを開きますか？", "FreedomApopicStyle", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
         ShellExecuteW(nullptr, L"open", log.parent_path().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 #else
@@ -493,7 +493,7 @@ void Game::ShowNotice(std::string text, int seconds, std::string tail) {
 
 // 続けられる不具合 (読めない譜面・鳴らせない音源など) を知らせる。画面には見出しだけを出し、詳しい内容は problems.txt に足す
 void Game::ReportProblem(const std::string& summary, const std::vector<std::string>& details) {
-    if (Verify.Active) { return; }      // 判定の確認では、何も書かない
+    if (Verify.Active) { Verify.Lines.push_back("note " + summary); return; }      // 判定の確認では、何も書かない (結果の報告にだけ残す)
     const fs::path file = GetExecutablePath() / "problems.txt";
     std::error_code ec;
     // 大きくなりすぎたら、古い方を捨てる

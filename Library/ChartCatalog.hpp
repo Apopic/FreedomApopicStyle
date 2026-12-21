@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "PathText.hpp"
 #include <filesystem>
 #include <map>
 #include <string>
@@ -9,15 +10,14 @@
 namespace catalog {
     namespace fs = std::filesystem;
     inline std::string Extension(const fs::path& path) {
-        auto ext = path.extension().string();
+        auto ext = pathtext::ToU8(path.extension());
         for (char& c : ext) { c = (char)std::tolower((unsigned char)c); }
         return ext;
     }
     inline bool IsArchive(const fs::path& path) { const auto ext = Extension(path); return ext == ".zip" || ext == ".osz"; }
     inline bool IsChart(const fs::path& path) { const auto ext = Extension(path); return ext == ".tja" || ext == ".osu"; }
     inline std::string Key(const fs::path& path) {
-        const auto key = path.lexically_normal().generic_u8string();
-        return std::string(key.begin(), key.end());
+        return pathtext::ToU8Generic(path.lexically_normal());
     }
     struct Stamp {
         uintmax_t Size = 0;

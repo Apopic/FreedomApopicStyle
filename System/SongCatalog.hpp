@@ -50,7 +50,7 @@
 
     // キャッシュ保存用: パスは UTF-8 文字列として扱う
     static std::string PathToU8(const fs::path& path);
-    static fs::path U8ToPath(const std::string& str);
+    static fs::path U8ToPath(std::string_view str);
 
     class ChartData {
     public:
@@ -221,7 +221,7 @@
                                 song.Title = sp[0];
                                 song.Subtitle = sp[1];
                                 song.Genre = sp[2];
-                                song.WavePath = dir / sp[3];
+                                song.WavePath = dir / U8ToPath(sp[3]);
                                 if (sp.size() > 4) { song.ScoreInit = svtov<uint64_t>(sp[4]); }
                                 if (sp.size() > 5) { song.ScoreDiff = svtov<uint64_t>(sp[5]); }
                                 if (sp.size() > 6) { song.Level = svtov<uint64_t>(sp[6]); }
@@ -290,11 +290,11 @@
                         });
                     Exsubstr(line, "WAVE:", [&](std::string_view data) {
                         if (data.empty()) { return; }
-                        SongPath = dir / data;
+                        SongPath = dir / U8ToPath(data);
                         });
                     Exsubstr(line, "BGMOVIE:", [&](std::string_view data) {
                         if (data.empty()) { return; }
-                        MoviePath = dir / data;
+                        MoviePath = dir / U8ToPath(data);
                         });
                     Exsubstr(line, "SONGURL:", [&](std::string_view data) {
                         if (data.empty()) { return; }
@@ -504,7 +504,7 @@
 
         void Load(const fs::path& path) {
 
-            FilePath = path.string();
+            FilePath = PathToU8(path);
             TextLines text;
             text.Load(path);
 
@@ -651,7 +651,12 @@
     std::future<CatalogBuild> CatalogTask;
     std::atomic<size_t> CatalogDone = 0, CatalogTotal = 0;
     std::string CatalogApplied;             // 反映した時に選曲画面へ出す言葉
-    void EnumChart(const std::vector<std::string>& dir);
+    bool CatalogAgain = false;              // 読んでいる途中に読み直しを頼まれた (終わったらもう一度読む)
+    std::string CatalogAgainApplied;
+    void ReloadCharts(std::string applied = {});
+    void CatalogFinishAll();
+    bool CatalogHasCharts(bool dan) const;
+    void CatalogNeed(bool dan);
     void EnumChartAsync(const std::vector<std::string>& dir, std::string applied = {});
     bool CatalogLoading() const { return CatalogTask.valid(); }
     bool CatalogReady() const;

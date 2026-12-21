@@ -497,8 +497,9 @@ void Game::EditorStoreFolds() {
             if (data.contains(key) && data[key].is_object()) { data[key].erase(course); if (data[key].empty()) { data.erase(key); } }
         }
         else { data[key][course] = { { "folds", pairs(Editor.Folds) }, { "open", pairs(Editor.OpenFolds) } }; }
+        const std::string text = data.dump(1, ' ', false, json::error_handler_t::replace);     // 書き出せない時に、今あるファイルを空にしない
         std::ofstream out(EditorFoldsFile());
-        out << data.dump(1);
+        out << text;
     }
     catch (...) {}      // 保存できなくても編集は続ける
 }

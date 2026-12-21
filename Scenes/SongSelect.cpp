@@ -1,7 +1,7 @@
 ﻿#include "../Game.hpp"
 
 void Game::SongSelectInit() {
-    CatalogFinish();        // 曲の一覧を裏で読んでいる途中なら、終わるのを待つ
+    CatalogNeed(false);     // 出せる譜面がまだ無い時だけ、裏で読んでいる一覧を待つ (あれば今の一覧のまま進み、読み終わったら入れ替わる)
 
 #ifndef __ANDROID__
     sys::SetDropEnabled(true);
@@ -632,7 +632,7 @@ void Game::SongSelectProc() {
             Input::GetInstance().HitKeyProcess(VK_F1, KeyState::Down, ConfigInputProc);
             Input::GetInstance().HitKeyProcess(VK_F2, KeyState::Down, [&] {
                 Skin.Base->SongSelect.SE.Don.Play();
-                EnumChart(Config.SongDirectories);
+                ReloadCharts("譜面を読み直しました");
                 });
             Input::GetInstance().HitKeyProcess(VK_F3, KeyState::Down, [&] {
                 Skin.Base->SongSelect.SE.Don.Play();

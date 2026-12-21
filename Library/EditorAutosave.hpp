@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 #include "SafeFile.hpp"
+#include "PathText.hpp"
 
 namespace autosave {
     namespace fs = std::filesystem;
@@ -28,8 +29,7 @@ namespace autosave {
     };
 
     inline std::string Utf8(const fs::path& path) {
-        const auto text = path.u8string();
-        return { text.begin(), text.end() };
+        return pathtext::ToU8(path);
     }
     inline fs::path Normalize(const fs::path& path) {
         std::error_code ec;
@@ -75,7 +75,7 @@ namespace autosave {
             const size_t eq = line.find('=');
             if (eq == std::string_view::npos) { continue; }
             const std::string_view key = line.substr(0, eq), value = line.substr(eq + 1);
-            if (key == "path") { entry.Path = fs::path(std::u8string(value.begin(), value.end())); continue; }
+            if (key == "path") { entry.Path = pathtext::FromU8(value); continue; }
             int64_t number = 0;
             std::from_chars(value.data(), value.data() + value.size(), number);
             if (key == "saved") { entry.SavedAt = number; }

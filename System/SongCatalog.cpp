@@ -3,21 +3,9 @@
 #include "cppunzip.hpp"
 #endif
 
-std::string Game::PathToU8(const fs::path& path) {
-    auto u8 = path.u8string();
-    return std::string(u8.begin(), u8.end());
-}
-
-fs::path Game::U8ToPath(const std::string& str) {
-    try { return fs::path(std::u8string(str.begin(), str.end())); }
-    catch (const std::exception&) {}
-    // UTF-8 として読めない (古い版が Shift_JIS で書いた記録の名前など): 例外で止めず、この PC の文字コードとして読む
-    try { return fs::path(str); }
-    catch (const std::exception&) {}
-    std::string safe;
-    for (const unsigned char c : str) { safe.push_back(c < 0x80 ? (char)c : '_'); }
-    return fs::path(safe);
-}
+// どちらも例外を投げない (Library/PathText.hpp)。UTF-8 として読めない名前 (古い版が Shift_JIS で書いた記録など) は Shift_JIS として読む
+std::string Game::PathToU8(const fs::path& path) { return pathtext::ToU8(path); }
+fs::path Game::U8ToPath(std::string_view str) { return pathtext::FromU8(str); }
 
 bool Game::GenreHasCharts(const GenreData& genre, bool dan) {
     int8_t& cached = genre.HasChartCache[dan ? 1 : 0];
@@ -49,7 +37,7 @@ void Game::UpdateDemoSong(const ChartData& selected) {
     const auto now = std::chrono::steady_clock::now();
     if (now < DemoPollNext) { return; }
     DemoPollNext = now + std::chrono::milliseconds(10);
-    const std::string path = selected.SongPath.string();
+    const std::string path = PathToU8(selected.SongPath);
     // 非同期の展開が終わるまで待つ。展開に失敗した音 (データが無い) は失敗として扱う
     if (DemoSong.Handle != -1 && !snd::IsReady(DemoSong.Handle)) { return; }
     if (DemoSong.Handle != -1 && !snd::Data(DemoSong.Handle)) { DemoSong.Delete(); DemoLoadFailed = true; }
@@ -306,10 +294,15 @@ void Game::ApplyCatalog(CatalogBuild&& build) {
         (CourseIndex >= (size_t)CourseType::Count || !BoxDatas[BoxDataIndex]->GetChart()->Courses[CourseIndex].IsPlayable)) { IsCourseSelect = false; }
 }
 
-// その場で読み直す (終わるまで戻らない)
-void Game::EnumChart(const std::vector<std::string>& dir) {
-    CatalogFinish();        // 裏で読んでいる分があれば先に反映する (移した譜面の記録の付け替えを落とさない)
-    ApplyCatalog(BuildCatalog(dir, nullptr, nullptr));
+// 画面を止めずに読み直す (今の一覧を使い続け、読み終わったら入れ替わる)。
+// 読んでいる途中に頼まれた時は、途中の変更を見落とさないよう、それが終わってからもう一度読む
+void Game::ReloadCharts(std::string applied) {
+    if (CatalogTask.valid()) {
+        CatalogAgain = true;
+        CatalogAgainApplied = std::move(applied);
+        return;
+    }
+    EnumChartAsync(Config.SongDirectories, std::move(applied));
 }
 
 // 裏で読み直す。終わったら CatalogPoll が、選曲などの安全な画面で入れ替える
@@ -330,10 +323,32 @@ bool Game::CatalogReady() const {
 void Game::CatalogFinish() {
     if (!CatalogTask.valid()) { return; }
     CatalogBuild build;
+    bool ok = true;
     try { build = CatalogTask.get(); }
-    catch (const std::exception& e) { ReportProblem(std::string("曲の一覧を読み込めませんでした: ") + DescribeException(e), {}); return; }
-    ApplyCatalog(std::move(build));
-    if (!CatalogApplied.empty()) { ShowSelectMessage(CatalogApplied); }
+    catch (const std::exception& e) { ok = false; ReportProblem(std::string("曲の一覧を読み込めませんでした: ") + DescribeException(e), {}); }
+    if (ok) { ApplyCatalog(std::move(build)); }
+    if (CatalogAgain) {
+        CatalogAgain = false;
+        EnumChartAsync(Config.SongDirectories, std::move(CatalogAgainApplied));
+        return;
+    }
+    if (ok && !CatalogApplied.empty()) { ShowSelectMessage(CatalogApplied); }
+}
+
+// 裏の読み込みを、頼まれた分も含めて全部待つ (キャッシュを消す前など)
+void Game::CatalogFinishAll() {
+    while (CatalogTask.valid()) { CatalogFinish(); }
+}
+
+// 今の一覧に、その画面 (選曲 / 段位道場) で遊べる譜面があるか
+bool Game::CatalogHasCharts(bool dan) const {
+    return std::ranges::any_of(TempBoxDatas, [&](const auto& box) { return box->IsGenre() ? GenreHasCharts(*box->GetGenre(), dan) : box->GetChart()->IsDan == dan; });
+}
+
+// 選曲・段位道場へ入る時に呼ぶ: 出せる譜面がまだ無い (起動直後など) 時だけ、読み終わるのを待つ。
+// あれば今の一覧のまま進み、読み終わった時に CatalogPoll が入れ替える
+void Game::CatalogNeed(bool dan) {
+    while (CatalogTask.valid() && !CatalogHasCharts(dan)) { CatalogFinish(); }
 }
 
 // 読み終わっていれば、一覧を入れ替えても困らない画面で反映する
@@ -347,6 +362,7 @@ void Game::CatalogPoll() {
 // 選曲・段位道場へ入る前に呼ぶ: 一覧がまだなら false (画面は暗いまま待つ)
 bool Game::CatalogReadyFor(Scene scene) {
     if (!CatalogTask.valid() || (scene != Scene::SongSelect && scene != Scene::DanSelect)) { return true; }
+    if (CatalogHasCharts(scene == Scene::DanSelect)) { return true; }      // 読み直しの間は、今の一覧で選曲へ入る
     if (!CatalogReady()) { return false; }
     CatalogFinish();
     return true;
@@ -432,7 +448,7 @@ void Game::SkinWatchUpdate() {
                 // 初回の走査より前に指定スキンが消えていた場合も退避する。
                 const auto selected = std::ranges::find(Skin.Infos, Config.SkinName, &_Skin::SkinInfo::Name);
                 std::error_code ec;
-                const bool exists = selected != Skin.Infos.end() && fs::is_regular_file(GetExecutablePath()/selected->Path, ec);
+                const bool exists = selected != Skin.Infos.end() && fs::is_regular_file(GetExecutablePath()/U8ToPath(selected->Path), ec);
                 const bool removed = selected==Skin.Infos.end() ? Config.SkinName!="Default" :
                     !exists && (!ec || ec==std::errc::no_such_file_or_directory || ec==std::errc::not_a_directory);
                 if (changed || removed) { ReloadSkinAtSafePoint(); }
@@ -598,8 +614,7 @@ bool Game::MatchChart(const ChartData& chart, const SearchQuery& q) const {
 std::string Game::FavoriteKey(const fs::path& chartpath) {
     const fs::path rel = chartpath.lexically_relative(GetExecutablePath());
     const fs::path& key = (!rel.empty() && *rel.begin() != "..") ? rel : chartpath;
-    const auto u8 = key.generic_u8string();
-    return std::string(u8.begin(), u8.end());
+    return pathtext::ToU8Generic(key);
 }
 
 void Game::LoadFavorites() {
@@ -752,6 +767,12 @@ void Game::DrawSearchStatus(const FontData& font) {
     }
     if (std::chrono::steady_clock::now() < SelectMessageUntil) {
         status += (status.empty() ? "" : "   ") + SelectMessage;
+    }
+    if (CatalogLoading()) {
+        // 裏で読み直している間は、今の一覧をそのまま使える
+        const size_t done = CatalogDone, total = CatalogTotal;
+        status += (status.empty() ? "" : "   ") + std::string("譜面を読み直しています…");
+        if (total > 0) { status += " " + std::to_string(std::min(done, total)) + " / " + std::to_string(total); }
     }
     if (!status.empty()) {
         const FontData& f = font.Handle != -1 ? font : sfont;
@@ -914,7 +935,7 @@ void Game::FileImport() {
         return !relative.empty() && *relative.begin() != "..";
     });
     if (!watched) { Config.SongDirectories.push_back(PathToU8(ImportRoot)); Config.Write(); }
-    EnumChart(Config.SongDirectories);
+    ReloadCharts("取り込んだ譜面を一覧に入れました");
 }
 
 std::wstring Game::QuoteArg(const std::wstring& arg) {
@@ -1003,7 +1024,7 @@ bool Game::ConfirmToolInstall(ToolKind kind, const char* reason) {
             "・ダウンロードする動画・音源の利用は、各サイトの規約と著作権に従ってください。\n";
     }
     text += "\nダウンロードしたファイルは配布元が公開している SHA-256 と照合します。導入しますか?";
-    return MessageBox(((HWND)sys::NativeWindow()), text.c_str(), "外部ツールの導入", MB_YESNO | MB_ICONQUESTION) == IDYES;
+    return MessageBoxU8(sys::NativeWindow(), text, "外部ツールの導入", MB_YESNO | MB_ICONQUESTION) == IDYES;
 }
 
 bool Game::InstallTool(ToolKind kind) {
@@ -1023,7 +1044,7 @@ bool Game::InstallTool(ToolKind kind) {
     job.Join();
     const bool ok = job.State().State == tools::Progress::Phase::Done;
     if (!EndFlag) {
-        MessageBox(((HWND)sys::NativeWindow()), job.State().Text().c_str(), ToolName(kind), ok ? MB_ICONINFORMATION : MB_ICONERROR);
+        MessageBoxU8(sys::NativeWindow(), job.State().Text(), ToolName(kind), ok ? MB_ICONINFORMATION : MB_ICONERROR);
     }
     Input::GetInstance().ResyncKeys();
     return ok;
@@ -1039,12 +1060,12 @@ void Game::MediaDownload(const std::string& link, const fs::path& path, const ch
     if (link.empty() || fs::exists(path, fec)) {
         return;
     }
-    if (MessageBox(NULL, confirm, "", MB_YESNO) != IDYES) {
+    if (MessageBoxU8(nullptr, confirm, "", MB_YESNO) != IDYES) {
         return;
     }
     // URL 以外 (オプションとして解釈される "-" 始まりなど) は受け付けない
     if (!link.starts_with("https://") && !link.starts_with("http://")) {
-        MessageBox(NULL, TEXT("リンクは http:// または https:// で始まる必要があります"), TEXT("エラー"), MB_ICONERROR);
+        MessageBoxU8(nullptr, "リンクは http:// または https:// で始まる必要があります", "エラー", MB_ICONERROR);
         return;
     }
 
@@ -1072,7 +1093,7 @@ void Game::MediaDownload(const std::string& link, const fs::path& path, const ch
 
     if (!RunProcess(args, workdir, "ダウンロードしています...") || !fs::exists(output, ec)) {
         if (!EndFlag) {
-            MessageBox(NULL, failed, TEXT("エラー"), MB_ICONERROR);
+            MessageBoxU8(nullptr, failed, "エラー", MB_ICONERROR);
         }
         return;
     }

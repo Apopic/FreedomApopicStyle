@@ -146,10 +146,16 @@ static std::vector<std::string> silentErrorList;
 void SetSilentErrors(bool on) { silentErrors = on; }
 std::vector<std::string> TakeSilentErrors() { return std::exchange(silentErrorList, {}); }
 
+#ifndef __ANDROID__
+int MessageBoxU8(void* owner, const std::string& text, const std::string& caption, unsigned int flags) {
+    return MessageBoxW((HWND)owner, pathtext::Wide(text).c_str(), pathtext::Wide(caption).c_str(), flags);
+}
+#endif
+
 void ShowErrorDialog(const std::string& text) {
     if (silentErrors) { silentErrorList.push_back(text); return; }
 #ifndef __ANDROID__
-    MessageBox(((HWND)sys::NativeWindow()), text.c_str(), "エラー", MB_ICONERROR);
+    MessageBoxU8(sys::NativeWindow(), text, "エラー", MB_ICONERROR);
 #else
     ShowToast(text);
 #endif

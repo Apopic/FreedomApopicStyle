@@ -387,7 +387,7 @@ void Game::PlayingProc() {
             if (Chart.NowTime.IsRunning() && !Dan.Failed && next < Dan.Course.DanSongs.size() && Dan.NextSongIndex != next) {
                 Dan.NextSongIndex = next;
                 ((void)0);
-                Dan.NextSong.LoadAsync(Dan.Course.DanSongs[next].WavePath.string());
+                Dan.NextSong.LoadAsync(PathToU8(Dan.Course.DanSongs[next].WavePath));
             }
         }
 

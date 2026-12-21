@@ -37,8 +37,9 @@
   </ImportGroup>
   <Import Project="..\Build\WindowsDependencies.props" />
   <PropertyGroup>
-    <OutDir>$(SolutionDir)x64\$(Configuration)\UnitTests\</OutDir>
-    <IntDir>$(SolutionDir)x64\$(Configuration)\UnitTests\obj\</IntDir>
+    <!-- 配布用のフォルダ (x64\Release\FreedomApopicStyle, x64\Release\MultiServer) と紛れない場所に出す -->
+    <OutDir>$(MSBuildProjectDirectory)\..\x64\Tests\UnitTests\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\x64\Tests\UnitTests\$(Configuration)\obj\</IntDir>
     <TargetName>UnitTests</TargetName>
   </PropertyGroup>
   <PropertyGroup Label="Vcpkg">

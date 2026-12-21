@@ -1,6 +1,7 @@
 ﻿#include "Audio.hpp"
 #include "AudioMixer.hpp"
 #include "../Library/PcmMixer.hpp"
+#include "../Library/PathText.hpp"
 #include <array>
 #include <limits>
 #include <algorithm>
@@ -113,7 +114,7 @@ namespace snd {
             return FromInterleaved(decoded.get(), frames, (int)cfg.channels, (int)cfg.sampleRate);
         }
         std::vector<unsigned char> ReadFile(const std::string& path) {
-            std::ifstream in(std::filesystem::path(std::u8string(path.begin(), path.end())), std::ios::binary | std::ios::ate);
+            std::ifstream in(pathtext::FromU8(path), std::ios::binary | std::ios::ate);
             if (!in) { return {}; }
             const auto size = in.tellg();
             if (size <= 0 || (uintmax_t)size > std::numeric_limits<size_t>::max() || (uintmax_t)size > (uintmax_t)std::numeric_limits<std::streamsize>::max()) { return {}; }

@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <vector>
+#include "PathText.hpp"
 
 namespace mp3timing {
 struct Info {
@@ -58,7 +59,7 @@ inline Info Parse(const void* image, size_t size) {
     return result;
 }
 inline Info Read(const std::string& path) {
-    std::ifstream file(std::filesystem::path(std::u8string_view(reinterpret_cast<const char8_t*>(path.data()), path.size())), std::ios::binary);
+    std::ifstream file(pathtext::FromU8(path), std::ios::binary);
     uint8_t tag[10]{};
     if (!file.read(reinterpret_cast<char*>(tag), 10)) return {};
     size_t skip = 0;

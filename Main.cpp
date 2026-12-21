@@ -6,7 +6,7 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_  HINSTANCE hPrevInstance, 
 	crash::Install(GetExecutablePath());
 	auto fail = [](const std::string& reason) {
 		const fs::path log = crash::Report(reason, false, true);
-		ShowErrorDialog("エラーのため終了します。\n原因: " + reason + (log.empty() ? "" : "\n\n記録: crash\\" + log.filename().string()));
+		ShowErrorDialog("エラーのため終了します。\n原因: " + reason + (log.empty() ? "" : "\n\n記録: crash\\" + pathtext::ToU8(log.filename())));
 	};
 	try {
 		// --check-replays <フォルダ> [--report <ファイル>]: リプレイを画面なしで再生して、判定の結果が変わっていないかを確かめる (System/Verify.cpp)

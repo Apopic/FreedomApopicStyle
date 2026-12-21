@@ -10,6 +10,7 @@
 #include "../Library/Gamepad.hpp"
 #include "../Library/JiroNumber.hpp"
 #include "../Library/OsuTaiko.hpp"
+#include "../Library/PathText.hpp"
 #include "../Library/Replay.hpp"
 #include "../Library/SafeFile.hpp"
 #include "../Library/SongSort.hpp"
@@ -193,6 +194,60 @@ TEST(Replay_FilesAndPrune) {
     CHECK(left.size() == 3 && left[0].filename().string().starts_with("20260105") && left[2].filename().string().starts_with("20260101"));
 }
 
+// ------------------------------------------------------------ パスと文字コード
+TEST(PathText_RoundTrip) {
+    // Shift_JIS で表せない文字 (絵文字・異体字・ハングル) を含む名前
+    const std::string name = "🎵 髙橋 한글 ♪/曲.tja";
+    const fs::path path = pathtext::FromU8(name);
+    CHECK(pathtext::ToU8Generic(path) == name);
+    CHECK(pathtext::ToU8(path.filename()) == "曲.tja");
+    CHECK(path == fs::path(std::u8string(name.begin(), name.end())));
+    CHECK(pathtext::ToU8(fs::path()).empty() && pathtext::FromU8("").empty());
+    CHECK(pathtext::ValidUtf8(name) && pathtext::ValidUtf8(""));
+    CHECK(pathtext::ToUtf16("a🎵") == u"a\U0001F3B5");
+    CHECK(pathtext::FromUtf16(std::u16string_view(u"a\U0001F3B5髙")) == "a🎵髙");
+    CHECK(catalog::Extension(pathtext::FromU8("曲🎵.TJA")) == ".tja" && catalog::Extension(pathtext::FromU8("a.한글")) == ".한글");
+    CHECK(catalog::Key(pathtext::FromU8("Songs/髙/../髙/🎵.tja")) == "Songs/髙/🎵.tja");
+}
+TEST(PathText_BrokenInputDoesNotThrow) {
+    // 壊れた UTF-8: 短くできる形・サロゲート・途中で切れた文字・範囲外
+    for (const char* bad : { "\xC0\xAF", "\xED\xA0\x80", "\xE3\x81", "\xF4\x90\x80\x80", "\xFF", "a\x80" }) { CHECK(!pathtext::ValidUtf8(bad)); }
+    CHECK(pathtext::ToUtf16("a\xFF" "b") == u"a\uFFFD" u"b");
+    CHECK(pathtext::FromUtf16(std::u16string_view(u"a\xD800" u"b")) == "a\xEF\xBF\xBD" "b");     // 組になっていないサロゲート
+    bool threw = false;
+    try {
+        // 古い版が Shift_JIS で書いた名前 ("曲.tja") は Shift_JIS として読む
+        const fs::path old = pathtext::FromU8("Songs/\x8B\xC8.tja");
+        // Shift_JIS としても読めない時は ASCII 以外を _ にする
+        const fs::path broken = pathtext::FromU8("a\x81");
+#ifdef _WIN32
+        CHECK(pathtext::ToU8Generic(old) == "Songs/曲.tja");
+        CHECK(pathtext::ToU8(broken) == "a_");
+        // 組になっていないサロゲートを含むファイル名 (Windows では作れてしまう) でも止まらない
+        const fs::path lone(std::wstring(L"a\xD800" L"b.tja"));
+        CHECK(pathtext::ToU8(lone) == "a\xEF\xBF\xBD" "b.tja" && catalog::Extension(lone) == ".tja" && !catalog::Key(lone).empty());
+#else
+        CHECK(!old.empty() && !broken.empty());
+#endif
+    }
+    catch (...) { threw = true; }
+    CHECK(!threw);
+}
+TEST(PathText_FilesWithUnicodeNames) {
+    // 実際のファイルで: 作れる・一覧に出る・読める
+    const std::string folder = "🎵 髙 한글", file = "曲♪🎵.tja";
+    const fs::path dir = TempDir("pathtext") / pathtext::FromU8(folder);
+    std::error_code ec;
+    CHECK(fs::create_directories(dir, ec) && !ec);
+    WriteAll(dir / pathtext::FromU8(file), "TITLE:T");
+    const auto snap = catalog::Scan({ dir.parent_path() });
+    CHECK(snap.Complete && snap.Entries.size() == 1);
+    if (snap.Entries.size() != 1) { return; }
+    const std::string key = snap.Entries.begin()->first;
+    CHECK(key.ends_with(folder + "/" + file));
+    CHECK(ReadAll(pathtext::FromU8(key)) == "TITLE:T");
+}
+
 // ------------------------------------------------------------ 並べ替え
 TEST(SongSort_Arrange) {
     const std::vector<std::optional<double>> keys = { 3.0, std::nullopt, 1.0, 3.0, std::nan(""), 2.0 };
@@ -274,7 +329,7 @@ TEST(Osu_ConvertsToTja) {
 TEST(Autosave_WriteFindRemove) {
     const fs::path dir = TempDir("autosave");
     autosave::Entry e;
-    e.Path = fs::absolute(dir / "譜面" / "a.tja");
+    e.Path = fs::absolute(dir / pathtext::FromU8("譜面 🎵") / "a.tja");
     e.SavedAt = 1234567890;
     e.Sjis = true;
     e.Course = 2;

@@ -71,7 +71,7 @@ void Game::EditorEnd() {
 #endif
     if (Editor.Rescan && !Editor.Testing) {
         Editor.Rescan = false;
-        EnumChart(Config.SongDirectories);
+        ReloadCharts("譜面の変更を反映しました");
     }
 }
 
