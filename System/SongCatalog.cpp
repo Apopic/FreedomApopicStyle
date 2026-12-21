@@ -910,79 +910,129 @@ void Game::FileImport() {
 }
 
 // コピーと展開は裏で進める (大きい曲パックでも画面を止めない)。終わったら ImportPoll が一覧を読み直す
-void Game::ImportStart(std::vector<std::string> files, const fs::path& folder, std::string addRoot) {
+void Game::ImportStart(std::vector<std::string> files, const fs::path& folder, std::string addRoot, ImportMode mode) {
     ImportAddRoot = std::move(addRoot);
+    ImportSources = files;
+    ImportFolder = folder;
     ImportCancel = false;
     ImportDone = 0;
     ImportEntries = 0;
     ImportTotal = files.size();
     try {
-        ImportTask = std::async(std::launch::async, [files, folder, this] {
-            return ImportFiles(files, folder, ImportDone, ImportEntries, ImportCancel);
+        ImportTask = std::async(std::launch::async, [files, folder, mode, this] {
+            return ImportFiles(files, folder, mode, ImportDone, ImportEntries, ImportCancel);
         });
     }
     catch (const std::exception&) {     // スレッドを作れない時はその場で取り込む
         std::promise<ImportResult> done;
-        done.set_value(ImportFiles(files, folder, ImportDone, ImportEntries, ImportCancel));
+        done.set_value(ImportFiles(files, folder, mode, ImportDone, ImportEntries, ImportCancel));
         ImportTask = done.get_future();
     }
 }
 
+// 取り込むファイルを 1 つずつ place(置く場所, 書き込む関数) に渡す。makeDir が空なら、フォルダを作らずに見るだけ
+template<class Place>
+static void ImportEach(const std::string& file, const fs::path& folder, const std::atomic<bool>& cancel, const Place& place, void (*makeDir)(const fs::path&)) {
+    const fs::path path = chartfile::U8ToPath(file);
+    if (!catalog::IsArchive(path)) {
+        // 取り込み先が元のフォルダの中でも終わるよう、先に全部を並べてからコピーする
+        std::vector<std::pair<fs::path, fs::path>> copies;
+        std::vector<fs::path> dirs;
+        if (fs::is_directory(path)) {
+            const fs::path root = folder / path.filename();
+            dirs.push_back(root);
+            for (const auto& item : fs::recursive_directory_iterator(path)) {
+                const fs::path dest = root / item.path().lexically_relative(path);
+                if (item.is_directory()) { dirs.push_back(dest); }
+                else if (item.is_regular_file()) { copies.push_back({ item.path(), dest }); }
+            }
+        }
+        else { copies.push_back({ path, folder / path.filename() }); }
+        if (makeDir) { for (const auto& dir : dirs) { makeDir(dir); } }
+        for (const auto& [from, dest] : copies) {
+            if (cancel) { return; }
+            std::error_code ec;
+            if (fs::equivalent(from, dest, ec)) { continue; }     // 同じ場所へ入れた
+            place(dest, [&from](const fs::path& to) { fs::copy_file(from, to, fs::copy_options::overwrite_existing); });
+        }
+        return;
+    }
+
+    const fs::path archiveFolder = catalog::Extension(path) == ".osz" ? folder / path.stem() : folder;
+    if (makeDir) { makeDir(archiveFolder); }
+    const fs::path archiveRoot = fs::weakly_canonical(archiveFolder);
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) { throw std::runtime_error("ファイルを開けません"); }
+    cppunzip::IStreamFile istream(ifs);
+    cppunzip::UnZipper unzip(istream);
+
+    for (auto&& entry : unzip.listFiles()) {
+        if (cancel) { return; }
+        std::string name = entry.fileName();
+        if (name.empty()) { continue; }
+        if (name.back() == '/') { name.pop_back(); }
+
+        // zip の中の名前は UTF-8 とは限らない (日本語の Windows で作った zip は Shift_JIS が多い)。
+        // UTF-8 として読めればそのまま、読めなければ Shift_JIS として読む (U8ToPath)
+        // "../" などでインポート先の外へ書き込むエントリ (Zip Slip) を拒否する
+        const fs::path dest = fs::weakly_canonical(archiveFolder / chartfile::U8ToPath(name));
+        auto [rootEnd, destIt] = std::mismatch(archiveRoot.begin(), archiveRoot.end(), dest.begin(), dest.end());
+        if (rootEnd != archiveRoot.end()) { continue; }
+
+        if (entry.isDir()) {
+            if (makeDir) { makeDir(dest); }
+            continue;
+        }
+        if (makeDir) { makeDir(dest.parent_path()); }
+        place(dest, [&entry](const fs::path& to) {
+            const std::vector<uint8_t> bytes = entry.readContent();
+            std::ofstream ofs(to, std::ios::binary);
+            ofs.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+            ofs.close();
+            if (!ofs) { throw std::runtime_error("書き込めません: " + chartfile::PathToU8(to.stem())); }
+        });
+    }
+}
+
 // 落とされたファイル・フォルダ・zip / osz を、選んだフォルダへコピー・展開する (ワーカースレッド。Game の状態には触らない)
-Game::ImportResult Game::ImportFiles(const std::vector<std::string>& files, const fs::path& folder,
+Game::ImportResult Game::ImportFiles(const std::vector<std::string>& files, const fs::path& folder, ImportMode mode,
     std::atomic<size_t>& done, std::atomic<size_t>& entries, const std::atomic<bool>& cancel) {
     ImportResult result;
+    if (mode == ImportMode::Check) {
+        // 先に、同じ名前のファイルがあるかだけを見る。無ければそのまま取り込む
+        for (const auto& file : files) {
+            if (cancel) { break; }
+            try {
+                ImportEach(file, folder, cancel, [&](const fs::path& dest, const auto&) {
+                    std::error_code ec;
+                    if (!fs::exists(dest, ec)) { return; }
+                    if (result.Conflicts++ == 0) { result.FirstConflict = PathToU8(dest.filename()); }
+                }, nullptr);
+            }
+            catch (...) {}      // 読めないものは、下で取り込む時に理由を残す
+        }
+        if (result.Conflicts > 0 || cancel) { return result; }
+    }
     for (const auto& file : files) {
         if (cancel) { break; }
         try {
-            const fs::path path = U8ToPath(file);
-
-            if (!catalog::IsArchive(path)) {
-                const fs::path dir = folder / path.filename();
-                if (fs::is_directory(path)) {
-                    fs::copy(path, dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+            // 別の名前で書いてから置き換える。途中で終わっても、書きかけの譜面や音源は残らない
+            ImportEach(file, folder, cancel, [&](const fs::path& dest, const auto& write) {
+                std::error_code ec;
+                if (mode == ImportMode::KeepExisting && fs::exists(dest, ec)) { return; }
+                fs::path temp = dest;
+                temp += ".fasimport";
+                try {
+                    write(temp);
+                    fs::rename(temp, dest);
                 }
-                else {
-                    fs::copy(path, dir, fs::copy_options::overwrite_existing);
+                catch (...) {
+                    fs::remove(temp, ec);
+                    throw;
                 }
-                ++result.Imported;
-                ++done;
-                continue;
-            }
-
-            const fs::path archiveFolder = catalog::Extension(path) == ".osz" ? folder / path.stem() : folder;
-            fs::create_directories(archiveFolder);
-            const fs::path archiveRoot = fs::weakly_canonical(archiveFolder);
-            std::ifstream ifs(path, std::ios::binary);
-            if (!ifs) { throw std::runtime_error("ファイルを開けません"); }
-            cppunzip::IStreamFile istream(ifs);
-            cppunzip::UnZipper unzip(istream);
-
-            for (auto&& entry : unzip.listFiles()) {
-                if (cancel) { break; }
-                std::string name = entry.fileName();
-                if (name.empty()) { continue; }
-                if (name.back() == '/') { name.pop_back(); }
-
-                // zip の中の名前は UTF-8 とは限らない (日本語の Windows で作った zip は Shift_JIS が多い)。
-                // UTF-8 として読めればそのまま、読めなければ Shift_JIS として読む (U8ToPath)
-                // "../" などでインポート先の外へ書き込むエントリ (Zip Slip) を拒否する
-                const fs::path dest = fs::weakly_canonical(archiveFolder / U8ToPath(name));
-                auto [rootEnd, destIt] = std::mismatch(archiveRoot.begin(), archiveRoot.end(), dest.begin(), dest.end());
-                if (rootEnd != archiveRoot.end()) { continue; }
-
-                if (entry.isDir()) {
-                    fs::create_directories(dest);
-                    continue;
-                }
-                fs::create_directories(dest.parent_path());
-                const std::vector<uint8_t> bytes = entry.readContent();
-                std::ofstream ofs(dest, std::ios::binary);
-                ofs.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
-                if (!ofs) { throw std::runtime_error("書き込めません: " + PathToU8(dest.filename())); }
                 ++entries;
-            }
-            ++result.Imported;
+            }, [](const fs::path& dir) { fs::create_directories(dir); });
+            if (!cancel) { ++result.Imported; }
         }
         catch (const std::exception& e) {
             result.Failed.push_back({ file, DescribeException(e) });
@@ -997,10 +1047,20 @@ Game::ImportResult Game::ImportFiles(const std::vector<std::string>& files, cons
 
 // 裏の取り込みが終わっていれば、結果を知らせて一覧を読み直す (メインスレッド)
 void Game::ImportPoll() {
+    if (NowScene == Scene::Playing) { return; }     // 演奏が終わってから聞く・読み直す
     if (!ImportTask.valid() || ImportTask.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { return; }
     ImportResult result;
     try { result = ImportTask.get(); }
     catch (const std::exception& e) { result.Failed.push_back({ "", DescribeException(e) }); }
+    if (result.Conflicts > 0) {
+        const int answer = Script.Active ? Script.ImportAnswer : MessageBoxU8(sys::NativeWindow(),
+            "同じ名前のファイルが、もう " + std::to_string(result.Conflicts) + " 個あります。\n(" + result.FirstConflict + (result.Conflicts > 1 ? " ほか)" : ")")
+            + "\n\n上書きしますか？\n\nはい: 上書きする\nいいえ: 今あるものを残して、無いものだけ取り込む\nキャンセル: 取り込まない",
+            "取り込み", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
+        if (answer != IDYES && answer != IDNO) { ImportAddRoot.clear(); return; }
+        ImportStart(std::move(ImportSources), fs::path(ImportFolder), std::move(ImportAddRoot), answer == IDYES ? ImportMode::Overwrite : ImportMode::KeepExisting);
+        return;
+    }
     if (!result.Failed.empty()) {
         std::vector<std::string> details;
         for (const auto& [file, reason] : result.Failed) { details.push_back(file + ": " + reason); }

@@ -13,6 +13,9 @@
 //   play                   選んだ譜面の演奏を始める
 //   hit on|off             演奏中、人が叩いたように打鍵する (少しずれる・たまに外す。種は固定)
 //   auto on|off            オートプレイ
+//   seek <ミリ秒>          リプレイの再生をその時刻へ移動する
+//   copy <元> <先>         ファイルを写す (元は台本のフォルダから、先はゲームのフォルダから)
+//   answer yes|no|cancel   取り込みで同じ名前があった時の答え (上書き・残す・やめる)
 //   playing <ミリ秒>        演奏がその時刻を過ぎるまで待つ
 //   dan <番号>             段位道場のその曲 (0 から) を演奏し始めるまで待つ
 //   reload                 曲の一覧を読み直す (画面を止めずに)
@@ -26,8 +29,12 @@
 //   expect replays <譜面のキー> <数>  その譜面のリプレイの数
 //   expect message <文字>            選曲画面のお知らせにその文字が入っている
 //   expect noproblem                 お知らせ (ReportProblem) が出ていない
-//   expect file <パス>               そのファイルがある (ゲームのフォルダから)
+//   expect file|nofile <パス>        そのファイルがある・ない (ゲームのフォルダから)
 //   expect bad <数>                  直前の演奏の不可の数
+//   expect same                      リプレイの結果が、記録した時と同じ
+//   expect time <から> <まで>        今の譜面の時刻 (ミリ秒)
+//   expect sounding on|off           曲が鳴っている (鳴っていれば、譜面とのずれが 60ms 未満)
+//   expect content <パス> <文字>     そのファイルに文字が入っている
 //   expect auto on|off               オートプレイの設定
 //   log <見出し>            今の状態を結果に書く
 //   click <x> <y> [right]  その位置をクリックする (スキンの解像度の座標)
@@ -36,6 +43,8 @@
 //   button <絵の名前> [音符]  譜面制作のボタンをクリックする (Undo / Redo / Play / Stop / Note 1 など。EditorIcon の名前)
 //   mouse messages|direct  クリックの送り方 (messages: ウィンドウの通知として送る。本物のマウスと同じ道を通る / direct: 押した状態を直接作る。既定)
 //   fps <見出し>            前の fps からの 1 秒あたりのフレーム数を結果に書く
+//   shot <ファイル>         今の画面を BMP で残す (結果のファイルと同じフォルダ。先に framerate を使う)
+//   vsync on|off            垂直同期と高速入力 (ふだんの設定と同じ道)
 //   framerate <数>          フレームの上限 (0 なら上限なし)。垂直同期と高速入力は切る (測る時に)
 //   repeat <回数> … end     間の行をその回数くり返す (台本を読む時に展開する)
 #include "../Game.hpp"
@@ -58,6 +67,7 @@ namespace {
         static constexpr std::pair<std::string_view, int> keys[] = {
             { "Enter", VK_RETURN }, { "Esc", VK_ESCAPE }, { "Left", VK_LEFT }, { "Right", VK_RIGHT }, { "Up", VK_UP }, { "Down", VK_DOWN },
             { "Space", VK_SPACE }, { "Tab", VK_TAB }, { "Back", VK_BACK }, { "PageUp", VK_PRIOR }, { "PageDown", VK_NEXT },
+            { "Home", VK_HOME }, { "End", VK_END },
         };
         for (const auto& [n, vk] : keys) { if (n == name) { return vk; } }
         if (name.size() >= 2 && name[0] == 'F' && std::isdigit((unsigned char)name[1])) {
@@ -248,6 +258,8 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
     }
     if (op == "course") { CourseIndex = (size_t)std::clamp(svtov<int>(a), 0, (int)CourseType::Count - 1); return true; }
     if (op == "play") { PrevScene = NowScene; NowScene = Scene::Loading; return true; }
+    if (op == "answer") { Script.ImportAnswer = a == "yes" ? IDYES : a == "no" ? IDNO : IDCANCEL; return true; }
+    if (op == "seek") { ReplaySeek(svtov<double>(a)); return true; }
     if (op == "auto") { Config.AutoPlay = a == "on"; return true; }
     if (op == "hit") { Script.Hit = a == "on"; Script.PlannedSong = SIZE_MAX; return true; }
     if (op == "playing") { return settled(Scene::Playing) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > svtov<double>(a); }
@@ -260,6 +272,14 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         std::ofstream out(path, std::ios::binary);
         out << "TITLE:" << rest << "\nBPM:120\nWAVE:a.ogg\nCOURSE:Oni\nLEVEL:3\n#START\n1111,\n#END\n";
         if (!out) { fail("書けません"); }
+        return true;
+    }
+    if (op == "copy") {
+        std::error_code ec;
+        const fs::path dest = GetExecutablePath() / U8ToPath(rest);
+        fs::create_directories(dest.parent_path(), ec);
+        fs::copy_file(Script.File.parent_path() / U8ToPath(a), dest, fs::copy_options::overwrite_existing, ec);
+        if (ec) { fail("写せません"); }
         return true;
     }
     if (op == "import") {
@@ -336,6 +356,24 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         gfx::SetVSync(false);
         return true;
     }
+    if (op == "shot") {
+        // framerate の後に使う (描いてから Proc を呼ぶので、描き終わった画面を読める)
+        const gfx::Image image = gfx::ReadPixels(0, 0, (int)Skin.Info.Resolution.X, (int)Skin.Info.Resolution.Y);
+        BITMAPFILEHEADER file{ 0x4D42, 0, 0, 0, sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) };
+        BITMAPINFOHEADER info{ sizeof(BITMAPINFOHEADER), image.W, -image.H, 1, 32, BI_RGB };
+        file.bfSize = file.bfOffBits + (DWORD)(image.Pixels.size() * 4);
+        std::ofstream out(Script.Report.parent_path() / U8ToPath(a), std::ios::binary);
+        out.write((const char*)&file, sizeof(file)).write((const char*)&info, sizeof(info));
+        out.write((const char*)image.Pixels.data(), (std::streamsize)image.Pixels.size() * 4);
+        if (!out || image.Pixels.empty()) { fail("画面を読めません"); }
+        return true;
+    }
+    if (op == "vsync") {
+        // ふだんの設定と同じ道 (垂直同期と高速入力)
+        Config.WaitVSync = Config.FastInput = a == "on";
+        gfx::SetVSync(Config.WaitVSync);
+        return true;
+    }
     if (op == "fps") {
         const auto now = SteadyClock::now();
         const double seconds = std::chrono::duration<double>(now - Script.FramesFrom).count();
@@ -345,7 +383,7 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
             PROCESS_MEMORY_COUNTERS memory{};
             memory.cb = sizeof(memory);
             K32GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory));
-            Script.Log.push_back("     " + a + ": " + text + " / 元に戻す " + std::to_string(Editor.Undo.size()) + " / メモリ " + std::to_string(memory.WorkingSetSize >> 20) + " MB");
+            Script.Log.push_back("     " + a + ": " + text + " / 処理 " + std::to_string((int)NowTPS) + " 回/秒 / 元に戻す " + std::to_string(Editor.Undo.size()) + " / メモリ " + std::to_string(memory.WorkingSetSize >> 20) + " MB");
         }
         Script.Frames = 0;
         Script.FramesFrom = now;
@@ -392,12 +430,36 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
             const uint64_t bad = Chart.Judge.empty() ? 0 : Chart.Judge[0].Bad;
             check(bad == (uint64_t)svtov<int>(b), "不可 " + std::to_string(bad));
         }
+        else if (a == "same") {
+            const auto& h = Replay.Source.Info;
+            const bool ok = Replay.Playing && !Chart.Judge.empty() && Chart.Judge[0].Score == h.Score && Chart.Judge[0].Good == h.Good && Chart.Judge[0].Ok == h.Ok
+                && Chart.Judge[0].Bad == h.Bad && Chart.Judge[0].MaxCombo == h.MaxCombo && (h.Play.AutoPlay || Chart.Judge[0].Roll == h.Roll);
+            check(ok, "記録 " + std::to_string(h.Score) + " / 今回 " + std::to_string(Chart.Judge.empty() ? 0 : Chart.Judge[0].Score));
+        }
+        else if (a == "time") {
+            const double now = ChartNowTime(1000);
+            check(NowScene == Scene::Playing && now >= svtov<double>(b) && now <= svtov<double>(c), std::to_string((int)now) + " ms");
+        }
+        else if (a == "sounding") {
+            const bool on = Chart.SongData.IsPlay();
+            const int gap = on ? (int)std::lround(snd::PositionMs(Chart.SongData.Handle) - Chart.SongData.StartMilliseconds - (ChartNowTime(1000) - Chart.SongBlankTime)) : 0;
+            check(on == (b == "on") && std::abs(gap) < 60, on ? "曲と譜面のずれ " + std::to_string(gap) + " ms" : "鳴っていない");
+        }
+        else if (a == "content") {
+            std::ifstream in(GetExecutablePath() / U8ToPath(b), std::ios::binary);
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            check(text.find(c) != std::string::npos, std::to_string(text.size()) + " バイト");
+        }
         else if (a == "auto") {
             check(Config.AutoPlay == (b == "on"), Config.AutoPlay ? "オート" : "オートでない");
         }
         else if (a == "file") {
             std::error_code ec;
             check(fs::is_regular_file(GetExecutablePath() / U8ToPath(rest), ec), "");
+        }
+        else if (a == "nofile") {
+            std::error_code ec;
+            check(!fs::exists(GetExecutablePath() / U8ToPath(rest), ec), "");
         }
         else if (a == "noproblem") {
             std::string errors;
@@ -458,6 +520,13 @@ void Game::ScriptTick() {
     }
     ++Script.At;
     Script.Fresh = true;
+    // 途中で打ち切られても、どこまで進んだかが分かるように残す (終わる時に全部を書き直す)
+    {
+        std::ofstream progress(Script.Report, std::ios::binary | std::ios::trunc);
+        progress << "\xEF\xBB\xBF";
+        for (const auto& l : Script.Log) { progress << l << "\r\n"; }
+        progress << "(途中: " << Script.At << " / " << Script.Lines.size() << " 行。最後の命令: " << line << ")\r\n";
+    }
     if (Script.Failed >= 10) { Script.Log.push_back("NG が 10 個になったので止めます"); ScriptFinish(); return; }
     if (Script.Hold < now) { Script.Hold = now + std::chrono::milliseconds(100); }
 }

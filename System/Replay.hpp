@@ -19,6 +19,12 @@
         size_t Next = 0;                        // 次の打撃
         std::optional<double> Step;             // 今の判定の処理に使う時刻
         double LastStep = 0;
+        // 早送りと小節の移動 (ReplaySeek)
+        int Speed = 1;                          // 1 / 2 / 4 / 8 倍
+        bool Seeking = false;                   // 移動のために、音を出さずに判定だけを進めている
+        std::chrono::steady_clock::time_point FrameAt{};
+        std::vector<double> Bars;               // 小節の頭の時刻 (小さい順)
+        std::chrono::steady_clock::time_point PointerAt{};      // マウスを動かした時 (操作のボタンを少しの間だけ出す)
         std::optional<replay::Data> Pending;    // 次の読み込みで始めるリプレイ
         bool PendingExport = false;
         std::optional<replay::Options> SavedOptions;
@@ -64,6 +70,24 @@
     void ReplayEnd();                           // 設定を元に戻す
     const std::vector<replay::Hit>* ReplayHits() const;
     void ReplayProc();
+    void ReplayAdvance(double now);             // now までの打撃を判定する
+    bool ReplaySilent() const { return Replay.Playing && (Replay.Seeking || Replay.Speed > 1); }   // 曲を鳴らさずに進めている
+    // ---- 早送りと小節の移動 ----
+    // 曲の頭の状態を取っておき、戻る時はそこから目的の時刻まで判定をやり直す。だから、どう移動しても結果は変わらない
+    struct ReplayStartState;
+    std::shared_ptr<ReplayStartState> ReplayStartSaved;
+    bool ReplayMoving() const;
+    void ReplaySeekInit();                      // 曲の始まり
+    void ReplaySeek(double to);                 // 譜面の時刻 (ms) へ移動する
+    void ReplaySeekBar(int step);               // 前後の小節の頭へ。INT_MIN: 最初 / INT_MAX: 最後の小節
+    void ReplaySetSpeed(int speed);
+    void ReplaySongResume();                    // 今の位置から曲を鳴らす
+    void ReplayControlProc();
+    void ReplayControlDraw();
+    size_t ReplayBarAt(double now) const;       // 今の小節 (1 から。最初の小節線の前は 0)
+    static constexpr int ReplayControls = 5;
+    UIRect ReplayControlRect(int button) const;
+    bool ReplayControlShown() const;
     void ReplayDraw();                          // 「リプレイ」の表示と一覧
     // ---- 一覧 ----
     static constexpr int ReplayButtons = 6;

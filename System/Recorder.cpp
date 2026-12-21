@@ -11,6 +11,7 @@ void Game::PlaySongFrom(double ms) {
         return;
     }
 #endif
+    if (ReplaySilent()) { return; }
     Chart.SongData.SetCurrent(ms);
     Chart.SongData.Play(false);
 }
@@ -19,6 +20,11 @@ bool Game::SongPlaying() const {
 #ifndef __ANDROID__
     if (Recorder.Active) { return Recorder.SongStarted && RecorderSeconds() < Recorder.SongEnd; }
 #endif
+    // 早送りと移動の間は鳴らしていないので、鳴っているはずの位置で答える
+    if (ReplaySilent()) {
+        const double pos = ChartNowTime(1000) + Training.Offset - Chart.SongBlankTime;
+        return pos >= 0 && pos < snd::TotalMs(Chart.SongData.Handle);
+    }
     return Chart.SongData.IsPlay();
 }
 
@@ -30,6 +36,7 @@ void Game::PlayPlayingSound(const SoundData& sound, [[maybe_unused]] float gain)
         return;
     }
 #endif
+    if (Replay.Seeking) { return; }
     sound.Play();
 }
 
@@ -47,7 +54,7 @@ void Game::PlayHitSe(int kind, bool emphasized) {
     const auto& sound = dedicated ? *big : kind == 0 ? se.Don : kind == 1 ? se.Ka : se.Balloon;
     const bool layered = emphasized && kind < 2 && !dedicated;      // 専用の音が無い時は 2 つ重ねる
     PlayPlayingSound(sound, layered ? 2.0f : 1.0f);
-    if (!layered || Exporting()) { return; }
+    if (!layered || Exporting() || Replay.Seeking) { return; }
     const int layer = snd::Duplicate(sound.Handle);
     if (layer == -1) { return; }
     snd::SetVolume(layer, numeric::Cast<int>(std::clamp(Chart.OriginalData.SeVolume * Config.SEVolume * .0255, 0.0, 255.0)));

@@ -23,6 +23,7 @@
         std::vector<int> Pressed;           // 1 回の Proc だけ押しておくキー
         std::vector<std::pair<std::chrono::steady_clock::time_point, int>> KeyUps;
         uint32_t Random = 1234;
+        int ImportAnswer = 0;               // 取り込みで同じ名前があった時の答え (IDYES / IDNO / それ以外はキャンセル)
         // マウス (click): 押している間は ReadPointer がこの位置とボタンを返す
         bool Mouse = false;
         bool MouseMessages = false;         // mouse messages: クリックをウィンドウの通知として送る (本物のマウスと同じ道)

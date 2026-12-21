@@ -1,0 +1,88 @@
+﻿# リプレイの早送りと小節の移動: どう移動しても、最後の結果は記録した時と同じになる (普通・分岐・次郎形式)
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+copy ../Replays/basic.tja Songs/判定/basic.tja
+copy ../Replays/branch.tja Songs/判定/branch.tja
+copy ../Replays/jiro.tja Songs/判定/jiro.tja
+copy ../Replays/a.ogg Songs/判定/a.ogg
+copy ../Replays/basic.fasreplay replays/20260101_000001.fasreplay
+copy ../Replays/branch.fasreplay replays/20260101_000002.fasreplay
+copy ../Replays/jiro.fasreplay replays/20260101_000003.fasreplay
+reload
+loaded
+expect charts 5
+
+# basic
+replay Songs/判定/basic.tja
+playing 300
+seek 9000
+expect time 9000 9400
+seek 3000
+expect time 3000 3400
+expect sounding on
+seek 14000
+seek 6000
+# キー: 次の小節・前の小節・最初・最後
+key PageUp
+expect time 8000 8800
+key PageDown
+expect time 6000 8000
+key Home
+expect time 0 800
+key End
+expect time 15000 99999
+seek 3000
+expect sounding on
+# 早送り: 曲は止めて、1 倍に戻すと譜面に合わせて鳴らす
+key Up
+expect sounding off
+key Down
+expect sounding on
+key Up
+key Up
+wait Result
+log basic
+expect same
+key Esc
+wait SongSelect
+
+# branch
+replay Songs/判定/branch.tja
+playing 300
+seek 9000
+expect time 9000 9400
+seek 3000
+expect time 3000 3400
+expect sounding on
+seek 14000
+seek 6000
+key Up
+key Up
+key Up
+wait Result
+log branch
+expect same
+key Esc
+wait SongSelect
+
+# jiro
+replay Songs/判定/jiro.tja
+playing 300
+seek 9000
+expect time 9000 9400
+seek 3000
+expect time 3000 3400
+expect sounding on
+seek 14000
+seek 6000
+key Up
+key Up
+key Up
+wait Result
+log jiro
+expect same
+key Esc
+wait SongSelect
+expect noproblem

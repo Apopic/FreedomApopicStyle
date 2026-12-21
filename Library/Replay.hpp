@@ -217,15 +217,19 @@ namespace replay {
         }
         return out;
     }
-    // 新しい方から max 個を残して消す (「残す」を付けたもの・読めないものは消さず、数にも入れない)。0 なら消さない
-    inline int Prune(const fs::path& dir, int max) {
+    // オートは何度でも同じように演奏できるので、少しだけ残す
+    inline constexpr int MaxAuto = 20;
+    // 新しい方から max 個を残して消す (「残す」を付けたもの・読めないものは消さず、数にも入れない)。0 なら消さない。
+    // オートは別に数えて maxAuto 個まで残す (オートを何度流しても、自分で叩いたリプレイは押し出されない)
+    inline int Prune(const fs::path& dir, int max, int maxAuto = MaxAuto) {
         if (max <= 0) { return 0; }
+        maxAuto = std::min(maxAuto, max);
         const auto files = Files(dir);
-        if ((int)files.size() <= max) { return 0; }
-        int count = 0, removed = 0;
+        if ((int)files.size() <= maxAuto) { return 0; }
+        int count = 0, autos = 0, removed = 0;
         for (const auto& path : files) {
             const auto h = LoadHeader(path);
-            if (!h || h->Keep || ++count <= max) { continue; }
+            if (!h || h->Keep || (h->Play.AutoPlay ? ++autos <= maxAuto : ++count <= max)) { continue; }
             std::error_code ec;
             removed += fs::remove(path, ec) ? 1 : 0;
         }

@@ -1,4 +1,4 @@
-﻿# 選曲 → 演奏 (人が叩いたように) → 記録 → リプレイ → 段位道場 → 一覧の読み直し
+﻿# 選曲 → 演奏 (人が叩いたように) → 記録 → リプレイ → 一覧の読み直し
 # 曲は play.ps1 が用意する (Shift_JIS で表せない文字の名前)
 wait Title
 goto SongSelect
@@ -27,6 +27,9 @@ expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 1
 replay Songs/テスト🎵髙한/曲🎵髙한.tja
 playing 500
 expect song
+key Up
+key Up
+key Up
 wait Result
 key Esc
 wait SongSelect
@@ -49,6 +52,11 @@ replay Songs/テスト🎵髙한/曲🎵髙한.tja
 playing 500
 expect song
 expect auto on
+seek 9000
+seek 2000
+key Up
+key Up
+key Up
 wait Result
 expect bad 0
 log オートの再生
@@ -57,23 +65,6 @@ wait SongSelect
 # 再生が終わったら、オートの設定は元に戻る
 expect auto off
 expect replays Songs/テスト🎵髙한/曲🎵髙한.tja 2
-
-# 段位道場: 2 曲とも音源を読める
-goto DanSelect
-wait DanSelect
-key Enter
-sleep 1.5
-key Enter
-hit on
-dan 0
-expect song
-dan 1
-expect song
-wait Result
-hit off
-log 段位
-key Esc
-sleep 1
 
 # 譜面を足して読み直すと、一覧に入る
 goto SongSelect

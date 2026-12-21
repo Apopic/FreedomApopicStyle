@@ -100,7 +100,7 @@ void Game::UpdateDanExams(bool songfinished) {
             e.Final = true;
             if (!Dan.Failed) {
                 Dan.Failed = true;
-                Skin.Base->Playing.SE.DanFall.Play();
+                if (!Replay.Seeking) { Skin.Base->Playing.SE.DanFall.Play(); }
             }
         }
         if (finished) {

@@ -281,14 +281,20 @@
     struct ImportResult {
         size_t Imported = 0;                                        // 取り込めたファイル・フォルダ・zip の数
         std::vector<std::pair<std::string, std::string>> Failed;    // 取り込めなかったものと理由
+        size_t Conflicts = 0;                                       // もうある同じ名前のファイルの数 (Check の時)
+        std::string FirstConflict;
     };
-    static ImportResult ImportFiles(const std::vector<std::string>& files, const fs::path& folder,
+    // もうある同じ名前のファイルの扱い。Check: 1 つでもあれば何も書かずに数だけ返す (利用者に聞いてから、もう一度呼ぶ)
+    enum class ImportMode { Check, Overwrite, KeepExisting };
+    static ImportResult ImportFiles(const std::vector<std::string>& files, const fs::path& folder, ImportMode mode,
         std::atomic<size_t>& done, std::atomic<size_t>& entries, const std::atomic<bool>& cancel);
-    void ImportStart(std::vector<std::string> files, const fs::path& folder, std::string addRoot);
+    void ImportStart(std::vector<std::string> files, const fs::path& folder, std::string addRoot, ImportMode mode = ImportMode::Check);
     void ImportPoll();
     std::future<ImportResult> ImportTask;
     std::atomic<size_t> ImportDone = 0, ImportTotal = 0, ImportEntries = 0;
     std::atomic<bool> ImportCancel = false;
+    std::vector<std::string> ImportSources; // 取り込み中のファイルと取り込み先 (聞いた後にもう一度始める)
+    fs::path ImportFolder;
     std::string ImportAddRoot;              // 取り込み先が譜面フォルダの外なら、終わった時に譜面フォルダへ足す
 #endif
 #ifndef __ANDROID__

@@ -202,6 +202,24 @@ TEST(Replay_FilesAndPrune) {
     const auto left = replay::Files(dir);
     CHECK(left.size() == 3 && left[0].filename().string().starts_with("20260105") && left[2].filename().string().starts_with("20260101"));
 }
+TEST(Replay_PruneAutoSeparately) {
+    // オートをいくつ残しても、自分で叩いたリプレイは消えない
+    const fs::path dir = TempDir("replayauto");
+    replay::Data d = SampleReplay();
+    auto save = [&](int day, bool automatic) {
+        d.Info.Play.AutoPlay = automatic;
+        CHECK(replay::Save(dir / ("202601" + std::to_string(day) + "_000000" + replay::Extension), d));
+    };
+    save(10, false);
+    save(11, false);
+    for (int day = 12; day <= 17; ++day) { save(day, true); }
+    CHECK(replay::Prune(dir, 5, 2) == 4);
+    const auto left = replay::Files(dir);
+    CHECK(left.size() == 4 && left[0].filename().string().starts_with("20260117") && left[1].filename().string().starts_with("20260116")
+        && left[2].filename().string().starts_with("20260111") && left[3].filename().string().starts_with("20260110"));
+    // 残す数の方が少なければ、オートもその数まで
+    CHECK(replay::Prune(dir, 1, 20) == 2 && replay::Files(dir).size() == 2);
+}
 
 // ------------------------------------------------------------ パスと文字コード
 TEST(PathText_RoundTrip) {

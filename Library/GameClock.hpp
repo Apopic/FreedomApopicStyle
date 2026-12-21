@@ -27,6 +27,12 @@ namespace gameclock {
         detail::Manual.reset();
     }
 
+    // 実時間で進んでいる時に、余分に進める (リプレイの早送り)
+    inline void Skip(Steady::duration by) {
+        if (detail::Manual) { *detail::Manual += by; }
+        else { detail::Offset += by; }
+    }
+
     // libarrier::Timer と同じ使い方で、上の時計を使うもの
     class Timer {
     public:

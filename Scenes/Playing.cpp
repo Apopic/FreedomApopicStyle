@@ -55,6 +55,7 @@ void Game::PlayingInit() {
     for (auto&& taiko : MiniTaikoFlash) {
         taiko.Reset();
     }
+    ReplaySeekInit();
 }
 
 void Game::PlayingEnd() {

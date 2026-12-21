@@ -138,7 +138,7 @@ void Game::BuildConfigItems() {
     play.Items.push_back(Bool("PauseDisplay", "オフライン演奏中に TAB / Esc でポーズ画面を開く (オンラインでは無効)", Config.PauseDisplay));
     play.Items.push_back(Bool("TrainingMode", "小節単位で移動しながら練習する (PageUp / PageDown で移動。押し続けると速くなる)", Config.TrainingMode));
     play.Items.push_back(Bool("ReplaySave", "最後まで演奏したらリプレイを残す (選曲かリザルトの F9 で再生・動画に書き出す)", Config.ReplaySave));
-    play.Items.push_back(Number("ReplayKeep", "残すリプレイの数。超えたら古いものから消す (「残す」を付けたものは消さない。0 なら消さない)", Config.ReplayKeep, 0, 100000, 10, 0));
+    play.Items.push_back(Number("ReplayKeep", "残すリプレイの数。超えたら古いものから消す (「残す」を付けたものは消さない。オートは別に 20 個まで。0 なら消さない)", Config.ReplayKeep, 0, 100000, 10, 0));
     play.Items.push_back(Number("RandomRate", "音符の色を入れ替える割合 (%)", Config.RandomRate, 0, 100, 5, 0));
     play.Items.push_back(Number("ChartSpeed", "譜面のスクロール速度", Config.ChartSpeed, 0.1, 10.0, 0.1, 1));
     play.Items.push_back(Number("SongSpeed", "曲の再生速度", Config.SongSpeed, 0.5, 2.0, 0.05, 2));

@@ -115,10 +115,13 @@ void Game::ReplayBegin() {
     Config.SetPlayOptions(Replay.Source.Info.Play);
     CourseIndex = (size_t)Replay.Source.Info.Course;
     Training.Init();
+    Replay.Speed = 1;
 }
 
 void Game::ReplayEnd() {
     if (!Replay.Playing) { return; }
+    ReplayStartSaved.reset();
+    Replay.Speed = 1;
     Replay.Playing = Replay.Export = Replay.ChartChanged = false;
     Replay.Source = {};
     if (Replay.SavedOptions) { Config.SetPlayOptions(*Replay.SavedOptions); CourseIndex = Replay.SavedCourse; }
@@ -133,6 +136,22 @@ auto Game::ReplayHits() const -> const std::vector<replay::Hit>* {
 
 // 記録した打撃を、元と同じ時刻の処理で判定する。打撃のあった処理とその 1 つ前の処理の間では、元の演奏でも何も判定していないので、ここでも進めない
 void Game::ReplayProc() {
+    const auto frame = std::chrono::steady_clock::now();
+    const auto passed = std::min<std::chrono::steady_clock::duration>(frame - std::exchange(Replay.FrameAt, frame), std::chrono::milliseconds(100));
+    if (ReplayMoving()) {
+        ReplayControlProc();
+        if (Replay.Speed > 1) { gameclock::Skip(passed * (Replay.Speed - 1)); }
+    }
+    ReplayAdvance(ChartNowTime(1000) + Training.Offset);
+}
+
+// 演奏が進んでいて、早送りや移動ができる
+bool Game::ReplayMoving() const {
+    return Replay.Playing && !Exporting() && NowScene == Scene::Playing && !PlayingPause.Active
+        && PlayingBlackout.Kind == PlayingBlackoutKind::None && Chart.NowTime.IsRunning();
+}
+
+void Game::ReplayAdvance(double now) {
     auto run = [&](double at) {
         Replay.Step = at;
         Replay.LastStep = at;
@@ -141,7 +160,6 @@ void Game::ReplayProc() {
     };
     auto stopped = [&] { return NowScene != Scene::Playing || PlayingPause.Active || PlayingBlackout.Kind != PlayingBlackoutKind::None || !Chart.NowTime.IsRunning(); };
     if (stopped()) { PlayingProc(); return; }
-    const double now = ChartNowTime(1000) + Training.Offset;
     const auto* hits = ReplayHits();
     for (bool ran = false;;) {
         if (!hits || Replay.Next >= hits->size() || (*hits)[Replay.Next].Prev > now) { run(now); return; }
@@ -159,6 +177,174 @@ void Game::ReplayProc() {
         run(std::max(hit.Proc, Replay.LastStep));
         ran = true;
         if (stopped() || Replay.Next == before) { return; }
+    }
+}
+
+// ===================================================================== 早送りと小節の移動
+// 判定で変わるもの。曲の頭で写しておき、戻る時に書き戻す (判定で新しい状態を使うようになったら、ここにも足す)
+static auto ChartJudgeState(auto& c) {
+    return std::tie(c.RawNoteDatas, c.Judge, c.BranchDatas, c.NowBranchFlag, c.NowBranchAnimation, c.BranchAnimationTimer, c.BranchAnimationTime,
+        c.RollViewEndTimer, c.WaitRollTime, c.LevelHold, c.NowGoGo, c.AutoPlayLR, c.ScanStart, c.ScanTime,
+        c.JiroCursor[0], c.JiroCursor[1], c.JiroCursor[2], c.JiroNext, c.JiroShown, c.JiroAnimating, c.JiroAnimTick, c.JiroUpcomingStart);
+}
+static auto DanJudgeState(auto& d) {
+    return std::tie(d.Exams, d.SongStart, d.SongCombo, d.SongMaxCombo, d.LastCombo, d.Failed);
+}
+template<class... T> static std::tuple<std::remove_cvref_t<T>...> CopyState(const std::tuple<T&...>& refs) { return refs; }
+
+struct Game::ReplayStartState {
+    decltype(CopyState(ChartJudgeState(std::declval<PlayData&>()))) Chart;
+    decltype(CopyState(DanJudgeState(std::declval<DanState&>()))) Dan;
+    std::vector<float> Errors;
+};
+
+void Game::ReplaySeekInit() {
+    ReplayStartSaved.reset();
+    Replay.Seeking = false;
+    Replay.FrameAt = std::chrono::steady_clock::now();
+    Replay.Bars.clear();
+    if (!Replay.Playing || Exporting()) { return; }
+    ReplayStartSaved = std::make_shared<ReplayStartState>(CopyState(ChartJudgeState(Chart)), CopyState(DanJudgeState(Dan)), HitStats.Play);
+    for (const auto& note : Chart.RawNoteDatas) {
+        if (note.BarlineDisplay && std::isfinite(note.AbsTime) && note.AbsTime >= 0) { Replay.Bars.push_back(note.AbsTime); }
+    }
+    std::ranges::sort(Replay.Bars);
+    // 分岐ごとの同じ小節線や、ギミックで重ねた小節線は 1 つに数える
+    const auto same = std::ranges::unique(Replay.Bars, [](double a, double b) { return b - a < 50; });
+    Replay.Bars.erase(same.begin(), same.end());
+}
+
+size_t Game::ReplayBarAt(double now) const {
+    return (size_t)(std::ranges::upper_bound(Replay.Bars, now + 1) - Replay.Bars.begin());
+}
+
+void Game::ReplaySongResume() {
+    const double pos = ChartNowTime(1000) + Training.Offset - Chart.SongBlankTime;
+    if (NowScene == Scene::Playing && !ReplaySilent() && pos > 0 && pos < snd::TotalMs(Chart.SongData.Handle)) { PlaySongFrom(pos); }
+}
+
+void Game::ReplaySetSpeed(int speed) {
+    speed = std::clamp(speed, 1, 8);
+    if (speed == Replay.Speed) { return; }
+    Replay.Speed = speed;
+    if (speed > 1) { Chart.SongData.Stop(); }
+    else { ReplaySongResume(); }
+}
+
+void Game::ReplaySeek(double to) {
+    if (!ReplayStartSaved || !ReplayMoving()) { return; }
+    const double rate = 1000.0 * Chart.SongSpeed;       // 実際の 1 秒で進む譜面の時刻
+    // 曲の終わりを越えると、移動の途中でリザルトへ行ってしまう
+    const double end = Chart.SongBlankTime + std::max(5000.0, snd::TotalMs(Chart.SongData.Handle));
+    to = std::clamp(to, 0.0, std::max(0.0, end - 1));
+    auto after = [](gameclock::TimePoint from, double seconds) { return from + std::chrono::duration_cast<gameclock::Steady::duration>(std::chrono::duration<double>(seconds)); };
+
+    Replay.Seeking = true;
+    Chart.SongData.Stop();
+    gameclock::Set(gameclock::Now());       // 移動の間は時計を自分で進める
+    double now = ChartNowTime(1000) + Training.Offset;
+    if (to < now) {
+        ChartJudgeState(Chart) = ReplayStartSaved->Chart;
+        DanJudgeState(Dan) = ReplayStartSaved->Dan;
+        HitStats.Play = ReplayStartSaved->Errors;
+        HitStats.RecentHits.clear();
+        for (auto& notes : HitNote) { notes = {}; }
+        for (auto& taiko : MiniTaikoFlash) { taiko.Reset(); }
+        SkinVoiceReset();
+        Replay.Next = 0;
+        Replay.LastStep = -std::numeric_limits<double>::infinity();
+        Chart.NowTime.Reset();
+        Chart.NowTime.Start();
+        now = 0;
+    }
+    // ふだんの 1 フレームと同じくらいの間隔で進める
+    const auto from = gameclock::Now();
+    const double start = now, step = rate / 60.0;
+    for (int i = 1; now < to && ReplayMoving(); ++i) {
+        now = std::min(start + step * i, to);
+        gameclock::Set(after(from, (now - start) / rate));
+        ReplayAdvance(now);
+    }
+    gameclock::Release();
+    Replay.Seeking = false;
+    if (!Chart.Judge.empty()) { SkinVoice.LastCombo = Chart.Judge[0].Combo; }      // 飛ばした分のコンボの声は鳴らさない
+    ReplaySongResume();
+}
+
+void Game::ReplaySeekBar(int step) {
+    const auto& bars = Replay.Bars;
+    const double now = ChartNowTime(1000) + Training.Offset;
+    if (step == INT_MIN) { ReplaySeek(0); return; }
+    if (bars.empty()) { ReplaySeek(step == INT_MAX ? 1e9 : now + 2000.0 * step); return; }
+    if (step == INT_MAX) { if (bars.back() > now) { ReplaySeek(bars.back()); } return; }
+    const size_t at = ReplayBarAt(now);     // bars[at - 1] が今の小節の頭
+    if (step > 0) {
+        if (at < bars.size()) { ReplaySeek(bars[at]); }
+        return;
+    }
+    if (at == 0) { ReplaySeek(0); return; }
+    // 小節に入ってすぐなら 1 つ前へ、そうでなければ今の小節の頭へ (続けて押すと、どんどん戻る)
+    const double length = at < bars.size() ? bars[at] - bars[at - 1] : 2000.0;
+    const bool head = now - bars[at - 1] > std::min(1000.0 * Chart.SongSpeed, length * 0.6);
+    ReplaySeek(head ? bars[at - 1] : at >= 2 ? bars[at - 2] : 0.0);
+}
+
+// 操作のボタン: 最初から・前の小節・遅く・速く・次の小節
+auto Game::ReplayControlRect(int button) const -> UIRect {
+    const float lh = ConfigLineHeight(), w = lh * 4.6f, h = lh * 1.5f, gap = 6.0f;
+    const float left = Skin.Info.Resolution.X * 0.5f - (w * ReplayControls + gap * (ReplayControls - 1)) * 0.5f, top = 8.0f + lh * 1.2f;
+    return { left + (w + gap) * button, top, left + (w + gap) * button + w, top + h };
+}
+
+bool Game::ReplayControlShown() const {
+    if (!ReplayMoving()) { return false; }
+#ifdef __ANDROID__
+    return true;
+#else
+    return std::chrono::steady_clock::now() - Replay.PointerAt < std::chrono::seconds(3);
+#endif
+}
+
+void Game::ReplayControlProc() {
+    const PointerState pt = ReadPointer();
+    const auto now = std::chrono::steady_clock::now();
+    const bool shown = ReplayControlShown();
+    if (pt.Moved || pt.LeftPressed) { Replay.PointerAt = now; }
+    auto action = [&](int button) {
+        switch (button) {
+        case 0: ReplaySeekBar(INT_MIN); break;
+        case 1: ReplaySeekBar(-1); break;
+        case 2: ReplaySetSpeed(Replay.Speed / 2); break;
+        case 3: ReplaySetSpeed(Replay.Speed * 2); break;
+        case 4: ReplaySeekBar(1); break;
+        case 5: ReplaySeekBar(INT_MAX); break;
+        }
+    };
+    if (shown && pt.LeftPressed) {
+        for (int b = 0; b < ReplayControls; ++b) {
+            if (ReplayControlRect(b).Contains(pt.X, pt.Y)) { action(b); return; }
+        }
+    }
+#ifndef __ANDROID__
+    auto& input = Input::GetInstance();
+    int pressed = -1;
+    const std::tuple<int, int, bool> keys[] = { { VK_HOME, 0, false }, { VK_LEFT, 1, true }, { VK_NEXT, 1, true }, { VK_DOWN, 2, false }, { VK_UP, 3, false },
+        { VK_RIGHT, 4, true }, { VK_PRIOR, 4, true }, { VK_END, 5, false } };
+    for (const auto& [key, button, hold] : keys) {
+        input.HitKeyProcess(key, KeyState::Down, [&] { pressed = button; }, hold ? Config.KeyHoldProcInterval : -1.0);
+    }
+    if (pressed >= 0) { action(pressed); }
+#endif
+}
+
+void Game::ReplayControlDraw() {
+    if (!ReplayControlShown()) { return; }
+    static const char* text[] = { "最初から", "前の小節", "遅く", "速く", "次の小節" };
+    for (int b = 0; b < ReplayControls; ++b) {
+        const UIRect r = ReplayControlRect(b);
+        const bool off = (b == 2 && Replay.Speed <= 1) || (b == 3 && Replay.Speed >= 8);
+        UIBox(r, gfx::Rgb(40, 44, 64), off ? 90 : 200);
+        UIText(ConfigSmallFont(), (r.L + r.R) * 0.5f, (r.T + r.B) * 0.5f, text[b], off ? gfx::Rgb(130, 130, 140) : gfx::Rgb(255, 255, 255), 1);
     }
 }
 
@@ -394,10 +580,15 @@ void Game::ReplayDraw() {
         else if (NowScene == Scene::Result && !Chart.Judge.empty() && (Chart.Judge[0].Score != h.Score || Chart.Judge[0].Good != h.Good || Chart.Judge[0].Ok != h.Ok || Chart.Judge[0].Bad != h.Bad)) {
             text += " (記録した時の結果と違います: スコア " + std::to_string(h.Score) + ")";
         }
+        if (NowScene == Scene::Playing) {
+            if (!Replay.Bars.empty()) { text += "  " + std::to_string(ReplayBarAt(ChartNowTime(1000) + Training.Offset)) + " / " + std::to_string(Replay.Bars.size()) + " 小節"; }
+            if (Replay.Speed > 1) { text += "  " + std::to_string(Replay.Speed) + " 倍"; }
+        }
         const float w = ConfigTextWidth(text.c_str()) + 24.0f, lh = ConfigLineHeight();
         const float cx = Skin.Info.Resolution.X * 0.5f;
         UIBox({ cx - w * 0.5f, 4.0f, cx + w * 0.5f, 4.0f + lh * 1.2f }, gfx::Rgb(0, 0, 0), 150);
         UIText(font, cx, 4.0f + lh * 0.6f, text, gfx::Rgb(255, 220, 90), 1);
+        ReplayControlDraw();
     }
     if (Replay.Open) { ReplayPanelDraw(); }
 }

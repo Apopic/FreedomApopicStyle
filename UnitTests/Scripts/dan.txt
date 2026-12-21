@@ -1,0 +1,38 @@
+﻿# 段位道場: 演奏とリプレイ
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+# 段位道場: 2 曲とも音源を読める
+goto DanSelect
+wait DanSelect
+key Enter
+sleep 1.5
+key Enter
+hit on
+dan 0
+expect song
+dan 1
+expect song
+wait Result
+hit off
+log 段位
+key Esc
+sleep 1
+
+goto SongSelect
+wait SongSelect
+# 段位のリプレイ: 2 曲目の中で前後に移動しても、結果は同じ (早送りは次の曲にも続く)
+replay Songs/段位🎵髙한/段位🎵.tja
+playing 300
+key Up
+key Up
+key Up
+dan 1
+seek 6000
+seek 1000
+wait Result
+expect same
+key Esc
+wait SongSelect
+expect noproblem

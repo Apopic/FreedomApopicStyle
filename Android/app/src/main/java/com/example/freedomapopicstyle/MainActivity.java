@@ -209,9 +209,16 @@ public class MainActivity extends NativeActivity {
                     if (entry.isDirectory()) { out.mkdirs(); continue; }
                     File parent = out.getParentFile();
                     if (parent != null && !parent.exists()) { parent.mkdirs(); }
-                    try (FileOutputStream fos = new FileOutputStream(out)) {
-                        int len;
-                        while ((len = zis.read(buffer)) > 0) { fos.write(buffer, 0, len); }
+                    // 別の名前で書いてから置き換える (途中で終わっても、書きかけの譜面や音源を残さない)
+                    File temp = new File(out.getPath() + ".fasimport");
+                    try {
+                        try (FileOutputStream fos = new FileOutputStream(temp)) {
+                            int len;
+                            while ((len = zis.read(buffer)) > 0) { fos.write(buffer, 0, len); }
+                        }
+                        if (!temp.renameTo(out)) { throw new IOException("書き込めません: " + out.getName()); }
+                    } finally {
+                        temp.delete();
                     }
                     zis.closeEntry();
                 }

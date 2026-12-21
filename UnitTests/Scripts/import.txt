@@ -1,0 +1,30 @@
+﻿# 取り込み: もう同じ名前のファイルがある時は、答えたとおりにする (残す・やめる・上書き)
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+import import.zip Songs/テスト🎵髙한
+imported
+loaded
+expect charts 4
+write Songs/テスト🎵髙한/取込🎵/譜面🎵.tja 自分で直した譜面
+
+answer cancel
+import import.zip Songs/テスト🎵髙한
+imported
+expect content Songs/テスト🎵髙한/取込🎵/譜面🎵.tja 自分で直した譜面
+
+answer no
+import import.zip Songs/テスト🎵髙한
+imported
+loaded
+expect content Songs/テスト🎵髙한/取込🎵/譜面🎵.tja 自分で直した譜面
+
+answer yes
+import import.zip Songs/テスト🎵髙한
+imported
+loaded
+expect content Songs/テスト🎵髙한/取込🎵/譜面🎵.tja 取り込み
+# 書きかけのファイルは残らない
+expect nofile Songs/テスト🎵髙한/取込🎵/譜面🎵.tja.fasimport
+expect noproblem
