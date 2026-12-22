@@ -97,7 +97,8 @@ namespace sys {
         }
     }
 
-    bool PumpEvents() {
+    void InputTaken() {}
+    bool PumpEvents(InputOrder) {
 #ifdef _WIN32
         // 初めて呼ばれた時に SDL のウィンドウプロシージャの前に自前の処理を挟む
         if (!SdlProc && gfx::sdl::Window()) {

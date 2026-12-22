@@ -231,7 +231,8 @@ namespace andr {
 }
 
 namespace sys {
-    bool PumpEvents() {
+    void InputTaken() {}
+    bool PumpEvents(InputOrder) {
         Wheel = 0;
         android_app* app = andr::App();
         if (!app) { return !Quit; }

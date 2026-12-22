@@ -616,7 +616,12 @@ void Game::Main() {
 
     while (true) {
 
-        if (!sys::PumpEvents() || NowScene == Scene::End) {
+        // 1 回の Proc の間に押して離しても消えないように、続きは次の Proc に回す (書き出しと判定の確認は、Proc を画面と違う速さで呼ぶので全部処理する)
+        auto order = NowScene == Scene::Playing ? sys::InputOrder::EachKey : sys::InputOrder::EachPress;
+#ifndef __ANDROID__
+        if (Recorder.Active) { order = sys::InputOrder::All; }
+#endif
+        if (!sys::PumpEvents(order) || NowScene == Scene::End) {
             EndFlag = true;
         }
         if (EndFlag) {
@@ -633,6 +638,7 @@ void Game::Main() {
                 drawflag = false;
             }
             Proc();
+            sys::InputTaken();
             if ((uint64_t)WaitTimer.GetElapsed().NanoSecond() > waittime && frameReady() && gfx::FrameReady()) {
                 beginFrame();
                 gfx::Clear();
@@ -651,7 +657,7 @@ void Game::Main() {
         else {
             if (!frameReady() || (Config.FastInput && !gfx::FrameReady())) {
                 // 描画待ちの時間を入力・判定のタスクへ返す (高速入力 ON)。
-                if (Config.FastInput) { Proc(); }
+                if (Config.FastInput) { Proc(); sys::InputTaken(); }
                 if (!Config.FastInput) { std::this_thread::sleep_for(std::chrono::microseconds(200)); }
                 continue;
             }
@@ -663,6 +669,7 @@ void Game::Main() {
 #endif
             DrawNotice();
             Proc();
+            sys::InputTaken();
             gfx::Present(Config.FastInput);
             PresentCadence.Frame(Config.WaitVSync && (Config.FrameRate == 0 || Config.FrameRate >= RefreshRate) ? 1000.0 / std::max(RefreshRate, 1)
                 : Config.FrameRate > 0 ? 1000.0 / Config.FrameRate : 0.0);

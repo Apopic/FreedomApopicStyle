@@ -21,6 +21,12 @@ namespace sys {
         bool Quit = false;
         int MouseX = 0, MouseY = 0;         // クライアント座標 (物理ピクセル)
         int ButtonsDown = 0;                // クライアント領域で押したボタン
+        int ButtonsSeen = 0;                // そのうち、MouseButtons で 1 回は押した状態を返したボタン
+        // 1 回の処理に見せる変化 (PumpEvents): 前の InputTaken から変わったキー・ボタンと、次の回に回した通知
+        bool Changed[256]{};
+        bool AnyPress = false, AnyChange = false;
+        MSG Held{};
+        bool HasHeld = false;
         int Wheel = 0;
         float WheelAccum = 0;
         bool CursorVisible = true;
@@ -151,14 +157,14 @@ namespace sys {
             // マウスの状態は、ゲームの処理より前にすべての通知から読む
             switch (msg) {
             case WM_MOUSEMOVE: MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
-            case WM_LBUTTONDOWN: ButtonsDown |= MouseLeft; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
-            case WM_RBUTTONDOWN: ButtonsDown |= MouseRight; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
-            case WM_MBUTTONDOWN: ButtonsDown |= MouseMiddle; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
+            case WM_LBUTTONDOWN: ButtonsDown |= MouseLeft; ButtonsSeen &= ~MouseLeft; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
+            case WM_RBUTTONDOWN: ButtonsDown |= MouseRight; ButtonsSeen &= ~MouseRight; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
+            case WM_MBUTTONDOWN: ButtonsDown |= MouseMiddle; ButtonsSeen &= ~MouseMiddle; MouseX = (short)LOWORD(lp); MouseY = (short)HIWORD(lp); break;
             case WM_LBUTTONUP: ButtonsDown &= ~MouseLeft; break;
             case WM_RBUTTONUP: ButtonsDown &= ~MouseRight; break;
             case WM_MBUTTONUP: ButtonsDown &= ~MouseMiddle; break;
             case WM_MOUSEWHEEL: WheelAccum += GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA; break;
-            case WM_KILLFOCUS: ButtonsDown = 0; break;
+            case WM_KILLFOCUS: ButtonsDown = 0; HasHeld = false; break;     // 取っておいた通知も、押したままにならないように捨てる
             case WM_POINTERDOWN: case WM_POINTERUPDATE: TrackPointer(wp, lp, false); break;
             case WM_POINTERUP: case WM_POINTERCAPTURECHANGED: TrackPointer(wp, lp, true); break;
             default: break;
@@ -239,17 +245,61 @@ namespace sys {
         }
     }
 
-    bool PumpEvents() {
+    namespace {
+        // キー・ボタンの変化なら、その番号 (仮想キーコード)。変化でなければ 0
+        int ChangedKey(const MSG& m, bool& press) {
+            press = false;
+            switch (m.message) {
+            case WM_KEYDOWN: case WM_SYSKEYDOWN:
+                if (m.lParam & (1 << 30)) { return 0; }     // 押し続けている間のくり返し
+                press = true;
+                return (int)(m.wParam & 0xFF);
+            case WM_KEYUP: case WM_SYSKEYUP: return (int)(m.wParam & 0xFF);
+            case WM_LBUTTONDOWN: press = true; return VK_LBUTTON;
+            case WM_RBUTTONDOWN: press = true; return VK_RBUTTON;
+            case WM_MBUTTONDOWN: press = true; return VK_MBUTTON;
+            case WM_LBUTTONUP: return VK_LBUTTON;
+            case WM_RBUTTONUP: return VK_RBUTTON;
+            case WM_MBUTTONUP: return VK_MBUTTON;
+            default: return 0;
+            }
+        }
+        // この通知を次の回に回すか。回さない時は、変化として覚える
+        bool HoldBack(const MSG& m, InputOrder order) {
+            // 押した位置が変わらないように、クリックの後の移動も次に回す
+            if (m.message == WM_MOUSEMOVE) { return Changed[VK_LBUTTON] || Changed[VK_RBUTTON] || Changed[VK_MBUTTON]; }
+            bool press = false;
+            const int key = ChangedKey(m, press);
+            if (key == 0) { return false; }
+            if (Changed[key] || (order == InputOrder::EachPress && AnyPress)) { return true; }
+            Changed[key] = AnyChange = true;
+            AnyPress |= press;
+            return false;
+        }
+    }
+    void InputTaken() {
+        if (AnyChange) { std::fill(std::begin(Changed), std::end(Changed), false); }
+        AnyPress = AnyChange = false;
         Wheel = 0;
+    }
+    bool PumpEvents(InputOrder order) {
+        if (order == InputOrder::All) { InputTaken(); }
+        const int64_t started = TicksUs();
         MSG m;
-        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-            if (m.message == WM_QUIT) { Quit = true; continue; }
+        while (HasHeld || PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            if (HasHeld) { m = Held; }
+            if (m.message == WM_QUIT) { HasHeld = false; Quit = true; continue; }
+            if (order != InputOrder::All && HoldBack(m, order)) { Held = m; HasHeld = true; break; }
+            HasHeld = false;
             TranslateMessage(&m);
             DispatchMessageW(&m);
+            // 通知が届き続けても (ポーリングレートの高いマウスなど)、ここに留まらずにゲームの処理へ戻る
+            if (order != InputOrder::All && TicksUs() - started > 4000) { break; }
         }
-        // ホイールは 1 ノッチずつ (高精度のホイール・タッチパッドの端数は持ち越す)
-        Wheel = (int)WheelAccum;
-        WheelAccum -= (float)Wheel;
+        // ホイールは 1 ノッチずつ (高精度のホイール・タッチパッドの端数は持ち越す)。使われるまで足していく
+        const int notches = (int)WheelAccum;
+        Wheel += notches;
+        WheelAccum -= (float)notches;
         return !Quit;
     }
     bool QuitRequested() { return Quit; }
@@ -284,10 +334,13 @@ namespace sys {
     void SetMouseFromMessagesOnly(bool on) { MessagesOnly = on; }
     int MouseButtons() {
         if (MessagesOnly) { return ButtonsDown; }
-        // ウィンドウの外で離して通知が来なかったボタンは、実際の状態で戻す
-        if ((ButtonsDown & MouseLeft) && !(GetAsyncKeyState(PhysicalButton(VK_LBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseLeft; }
-        if ((ButtonsDown & MouseRight) && !(GetAsyncKeyState(PhysicalButton(VK_RBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseRight; }
-        if ((ButtonsDown & MouseMiddle) && !(GetAsyncKeyState(VK_MBUTTON) & 0x8000)) { ButtonsDown &= ~MouseMiddle; }
+        // ウィンドウの外で離して通知が来なかったボタンは、実際の状態で戻す。
+        // 押した通知を読んだ時にはもう離していることもある (遅い画面・速いクリック) ので、1 回は押した状態を返してから戻す
+        const int check = ButtonsDown & ButtonsSeen;
+        if ((check & MouseLeft) && !(GetAsyncKeyState(PhysicalButton(VK_LBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseLeft; }
+        if ((check & MouseRight) && !(GetAsyncKeyState(PhysicalButton(VK_RBUTTON)) & 0x8000)) { ButtonsDown &= ~MouseRight; }
+        if ((check & MouseMiddle) && !(GetAsyncKeyState(VK_MBUTTON) & 0x8000)) { ButtonsDown &= ~MouseMiddle; }
+        ButtonsSeen = ButtonsDown;
         return ButtonsDown;
     }
     int TakeWheel() { const int w = Wheel; Wheel = 0; return w; }

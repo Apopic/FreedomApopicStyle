@@ -1,0 +1,59 @@
+﻿# 譜面制作の入力: 1 フレームの間に何回押して離しても、クリックもキーも消えず、順番も変わらない
+wait Title
+write Songs/編集/a.tja EDIT
+editor Songs/編集/a.tja
+wait Editor
+sleep 0.5
+expect notes 4
+
+# ふだんの設定 (垂直同期と高速入力)
+vsync on
+sleep 0.3
+tap 0:1
+sleep 0.3
+expect notes 5
+tap 0:2 0:3 0:5
+sleep 0.5
+expect notes 8
+# Ctrl を先に離しても、次の Ctrl+Z が効く
+press Ctrl+Z
+sleep 0.3
+expect notes 7
+press Ctrl+Z
+sleep 0.3
+expect notes 6
+press Ctrl+Z
+sleep 0.3
+expect notes 5
+press Ctrl+Y Ctrl+Y
+sleep 0.3
+expect notes 7
+tap 0:1 0:2 0:3 right
+sleep 0.5
+expect notes 4
+
+# 遅い画面 (1 秒に 10 フレーム)
+framerate 10
+sleep 0.5
+tap 0:1 0:2 0:3
+sleep 1.2
+expect notes 7
+press Ctrl+Z Ctrl+Z Ctrl+Z
+sleep 1.5
+expect notes 4
+# 押した順に働く: 置いて進む → 右 → 置いて進む (0:5 と 0:7)
+tap 0:4
+sleep 0.5
+expect cursor 0 4
+press Right Enter Right Enter
+sleep 1.5
+expect cursor 0 8
+expect notes 6
+# Ctrl+Z の長押しの時間が残っていても、次のキーは 1 回だけ働く
+press Ctrl+Z
+sleep 1
+key Right
+sleep 0.5
+expect cursor 0 9
+expect notes 5
+expect noproblem

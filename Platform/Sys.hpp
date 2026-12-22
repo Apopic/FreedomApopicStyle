@@ -9,7 +9,15 @@
 
 namespace sys {
     // イベントを処理する。終了の要求があれば false (DxLib の ProcessMessage が -1 を返す時に当たる)
-    bool PumpEvents();
+    // order: 押した・離したを 1 回の処理に何個まで見せるか。「今押しているか」だけを見る処理は、
+    // 1 回の間に押して離されると気づけないので、残りは次の InputTaken の後まで取っておく (Windows のみ)
+    enum class InputOrder {
+        All,            // 溜まっている分を全部処理する (InputTaken を呼ばないループ)
+        EachKey,        // 同じキー・ボタンの変化は 1 回に 1 つまで (演奏: 違うキーの同時押しはそのまま届く)
+        EachPress       // 何かを押したら、その後の変化は次の回に回す (メニュー・譜面制作: 押した順に、修飾キーも押した時のまま届く)
+    };
+    bool PumpEvents(InputOrder order = InputOrder::All);
+    void InputTaken();          // 今の入力の状態を使い終わった (PumpEvents(EachKey / EachPress) が次の変化へ進める)
     bool QuitRequested();
     void RequestQuit();
 

@@ -2,6 +2,7 @@
 #include "../Platform/Sys.hpp"
 #include "RawInputQueue.hpp"
 #include "Gamepad.hpp"
+#include <chrono>
 #include <cstdint>
 #ifndef __ANDROID__
 #ifndef NOMINMAX
@@ -47,6 +48,7 @@ inline LRESULT CaptionHitTest(HWND window, POINT point) {
 }
 
 inline byte __gotkeyboardinput[256]{};
+inline unsigned __keypressserial[256]{};    // 押した回数 (押し続けている間のくり返しは数えない)。押し直したことを Input が知るため
 
 // ウィンドウの操作で Windows がモーダルループ (操作が終わるまで戻ってこない処理) に入ると、
 // ゲームのループ・描画・入力・オンラインの通信処理が止まってしまう。次の操作は自前で処理してループを止めない:
@@ -203,6 +205,7 @@ inline LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
         break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
+        if (__gotkeyboardinput[wParam & 0xFF] == 0) { ++__keypressserial[wParam & 0xFF]; }
         __gotkeyboardinput[wParam & 0xFF] = 1;
         break;
     case WM_KEYUP:
@@ -520,8 +523,8 @@ class Input {
 
     byte* __KeyBoardInput = __gotkeyboardinput;
     KeyState __KeyBoardState[256]{};
-    libarrier::Timer HoldProcIntervalTimer;
-    bool IsFirstInput = false;
+    unsigned SeenSerial[256]{};                                 // 最後に見た押した回数
+    std::chrono::steady_clock::time_point HoldNext[256]{};      // 長押しで次に働く時刻 (キーごと。0 = まだ計っていない)
 
     Input() {
         // SDL のウィンドウの通知を先に受け取る (処理済みにした通知は SDL に渡さない)
@@ -551,9 +554,14 @@ public:
         KeyState& keystate = __KeyBoardState[keycode];
 
         if (__KeyBoardInput[keycode]) {
+            // 離したことを見ないうちに押し直した (Ctrl+S の後に Ctrl を先に離した時など、このキーを毎回は見ていない): 新しく押したものとして扱う
+            if (SeenSerial[keycode] != __keypressserial[keycode]) {
+                SeenSerial[keycode] = __keypressserial[keycode];
+                keystate = KeyState::Release;
+            }
             if (keystate == KeyState::Down) {
                 keystate = KeyState::Hold;
-                IsFirstInput = true;
+                HoldNext[keycode] = {};
             }
             else if (keystate != KeyState::Hold) {
                 keystate = KeyState::Down;
@@ -566,7 +574,6 @@ public:
                 break;
             case KeyState::Hold:
                 keystate = KeyState::Up;
-                HoldProcIntervalTimer.Reset();
                 break;
             case KeyState::Up:
                 keystate = KeyState::Release;
@@ -577,14 +584,13 @@ public:
         }
 
         if (keystate == KeyState::Hold && holdprocinterval != -1) {
-            if (HoldProcIntervalTimer.GetElapsed().Second() < (IsFirstInput ? 0.5 : holdprocinterval)) {
-                if (!HoldProcIntervalTimer.IsRunning()) {
-                    HoldProcIntervalTimer.Start();
-                }
-                return;
-            }
-            HoldProcIntervalTimer.Reset();
-            IsFirstInput = false;
+            // 最初は 0.5 秒、その後は holdprocinterval ごと
+            using Clock = std::chrono::steady_clock;
+            const auto after = [](double seconds) { return Clock::now() + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds)); };
+            auto& next = HoldNext[keycode];
+            if (next == Clock::time_point{}) { next = after(0.5); return; }
+            if (Clock::now() < next) { return; }
+            next = after(holdprocinterval);
         }
         else if (keystate != state) {
             return;
@@ -598,9 +604,9 @@ public:
     void ResyncKeys() {
         for (int key = 0; key < 256; ++key) {
             __KeyBoardState[key] = __KeyBoardInput[key] ? KeyState::Hold : KeyState::Release;
+            SeenSerial[key] = __keypressserial[key];
+            HoldNext[key] = {};
         }
-        HoldProcIntervalTimer.Reset();
-        IsFirstInput = true;
     }
 
     template<typename Func>

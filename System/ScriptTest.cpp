@@ -36,10 +36,14 @@
 //   expect sounding on|off           曲が鳴っている (鳴っていれば、譜面とのずれが 60ms 未満)
 //   expect content <パス> <文字>     そのファイルに文字が入っている
 //   expect auto on|off               オートプレイの設定
+//   expect notes <数>                譜面制作で開いているコースの音符の数
+//   expect cursor <小節> <位置>      譜面制作のカーソル
 //   log <見出し>            今の状態を結果に書く
 //   click <x> <y> [right]  その位置をクリックする (スキンの解像度の座標)
 //   editor <パス>           譜面制作でその譜面を開く (パスはゲームのフォルダから)
 //   note <小節> <位置> [right]  譜面制作で、その小節のその位置 (グリッドの何番目か) をクリックする
+//   tap <小節>:<位置> … [right]  本物のマウスと同じ通知で、押してすぐ離す。並べた分を一度に送る (1 フレームの間に何回もクリックした時)
+//   press <キー> …         押してすぐ離す。並べた分を一度に送る。Ctrl+V のように組み合わせると、Ctrl を先に離す
 //   button <絵の名前> [音符]  譜面制作のボタンをクリックする (Undo / Redo / Play / Stop / Note 1 など。EditorIcon の名前)
 //   mouse messages|direct  クリックの送り方 (messages: ウィンドウの通知として送る。本物のマウスと同じ道を通る / direct: 押した状態を直接作る。既定)
 //   fps <見出し>            前の fps からの 1 秒あたりのフレーム数を結果に書く
@@ -67,7 +71,7 @@ namespace {
         static constexpr std::pair<std::string_view, int> keys[] = {
             { "Enter", VK_RETURN }, { "Esc", VK_ESCAPE }, { "Left", VK_LEFT }, { "Right", VK_RIGHT }, { "Up", VK_UP }, { "Down", VK_DOWN },
             { "Space", VK_SPACE }, { "Tab", VK_TAB }, { "Back", VK_BACK }, { "PageUp", VK_PRIOR }, { "PageDown", VK_NEXT },
-            { "Home", VK_HOME }, { "End", VK_END },
+            { "Home", VK_HOME }, { "End", VK_END }, { "Ctrl", VK_CONTROL }, { "Shift", VK_SHIFT }, { "Delete", VK_DELETE },
         };
         for (const auto& [n, vk] : keys) { if (n == name) { return vk; } }
         if (name.size() >= 2 && name[0] == 'F' && std::isdigit((unsigned char)name[1])) {
@@ -316,6 +320,39 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         fail("そのボタンがありません");
         return true;
     }
+    if (op == "tap") {
+        if (NowScene != Scene::Editor || !Editor.Open) { fail("譜面制作を開いていません"); return true; }
+        const bool right = line.ends_with(" right");
+        std::istringstream args(a + " " + rest);
+        for (std::string at; args >> at && at != "right";) {
+            const size_t colon = at.find(':');
+            const int measure = svtov<int>(at), slot = colon == std::string::npos ? 0 : svtov<int>(std::string_view(at).substr(colon + 1));
+            const int row = EditorMeasureRow(measure);
+            if (row < 0) { fail("その小節が見えていません"); return true; }
+            const UIRect lane = EditorLane(row);
+            float wx = 0, wy = 0;
+            gfx::LogicalToWindow(EditorX(lane, (slot + 0.5) / std::max(EditorDivOf(measure), 1)), (lane.T + lane.B) * 0.5f, wx, wy);
+            const LPARAM pos = MAKELPARAM((int)std::lround(wx), (int)std::lround(wy));
+            HWND hwnd = (HWND)sys::NativeWindow();
+            PostMessageW(hwnd, WM_MOUSEMOVE, 0, pos);
+            PostMessageW(hwnd, right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN, right ? MK_RBUTTON : MK_LBUTTON, pos);
+            PostMessageW(hwnd, right ? WM_RBUTTONUP : WM_LBUTTONUP, 0, pos);
+        }
+        return true;
+    }
+    if (op == "press") {
+        std::istringstream args(a + " " + rest);
+        for (std::string chord; args >> chord;) {
+            std::vector<int> keys;
+            std::istringstream names(chord);
+            for (std::string name; std::getline(names, name, '+');) { keys.push_back(KeyByName(name)); }
+            if (keys.empty() || std::ranges::any_of(keys, [](int vk) { return vk <= 0; })) { fail("キーの名前が違います"); return true; }
+            // lParam: 30 ビット目 = 前から押していた、31 ビット目 = 離した (Windows が送るものと同じ)
+            for (const int vk : keys) { PostMessageW((HWND)sys::NativeWindow(), WM_KEYDOWN, (WPARAM)vk, 1); }
+            for (const int vk : keys) { PostMessageW((HWND)sys::NativeWindow(), WM_KEYUP, (WPARAM)vk, (LPARAM)0xC0000001); }
+        }
+        return true;
+    }
     if (op == "click" || op == "note") {
         if (Script.Mouse) { return false; }     // 前のクリックが終わるまで待つ
         std::istringstream args(rest);
@@ -452,6 +489,14 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         }
         else if (a == "auto") {
             check(Config.AutoPlay == (b == "on"), Config.AutoPlay ? "オート" : "オートでない");
+        }
+        else if (a == "notes") {
+            size_t n = 0;
+            if (const auto* course = EditorCourse()) { for (const auto& m : course->Measures) { n += m.Notes.size(); } }
+            check(n == (size_t)svtov<int>(b), std::to_string(n) + " 個");
+        }
+        else if (a == "cursor") {
+            check(Editor.CursorMeasure == svtov<int>(b) && Editor.CursorSlot == svtov<int>(c), std::to_string(Editor.CursorMeasure) + ":" + std::to_string(Editor.CursorSlot));
         }
         else if (a == "file") {
             std::error_code ec;
