@@ -4,6 +4,7 @@
 #else
 
     // ===================================================================== オンラインプレイ
+    // 部屋を作った人のゲームの中でサーバー (fasnet::RoomServer) が動き、ほかの人は部屋コードと P2P (fasnet::RelayRoom) で入る。
     // サーバーとの通信は fasnet::Connection の送受信スレッドが行い、
     // メインスレッドは OnlineUpdate で受信済みメッセージを処理するだけにする。
 
@@ -20,20 +21,22 @@
         std::string Status;                         // 接続失敗・切断などの表示
         std::optional<fasnet::SongData> Song;       // ホストから配布された曲 (メモリ上のみ。読み込み後に消去する)
         fasnet::SongReceiver Incoming;              // ストリーム受信中の曲
-        std::string Target;                         // 接続先 (表示用)
-        int JoinMenu = 0;                           // 0: サーバーに接続, 1: 接続先を変更, 2: サーバーを起動してホスト
-        std::vector<fasnet::AddressEntry> Addresses;    // このサーバーの接続先 (サーバーから受け取る。招待用)
-        int AddressIndex = 0;                       // 表示している接続先
+        int JoinMenu = 0;                           // 0: 部屋を作る, 1: 部屋コードで参加
+        std::unique_ptr<fasnet::RoomServer> Server; // 自分が作った部屋のサーバー
+        fasnet::RelayRoom Relay;                    // 部屋コードで遊ぶための通り道 (ポートを開けずに P2P でつなぐ)
+        enum class RelayUse { None, Hosting, Joining, Guest } RelayState = RelayUse::None;     // Joining: 部屋を探している, Guest: 部屋コードで参加した
+        std::string RoomCode;                       // 部屋コード (ホストは部屋ができてから)
         std::string Notice;                         // 待機室に一時的に出すお知らせ
         std::chrono::steady_clock::time_point NoticeUntil{};
-        bool AddressEditing = false;                // 「アドレス:ポート」の入力中
-        int AddressHandle = 0;
+        bool CodeEditing = false;                   // 部屋コードの入力中
+        int CodeHandle = 0;
         uint32_t PreviewSerial = 0;                 // ロビーでプレビューを開始した曲 (演奏とは独立した状態)
         uint32_t LoadedSerial = 0;                  // 読み込み済みの曲の通し番号
         uint32_t FailedSerial = 0;                  // 読み込みに失敗した曲 (再試行しない)
         bool SongRequested = false;                 // ホストが曲を送信し、受理待ち
         uint32_t RequestedAfter = 0;                // 送信した時のルームの曲の通し番号 (これと違う番号になったら受理された)
         std::chrono::steady_clock::time_point JoinDeadline{};   // 参加の返事を待つ期限
+        std::optional<std::chrono::steady_clock::time_point> LostAt;    // 切れたのに気づいた時刻 (理由が届くのを少し待つ)
         double SongSpeed = 1.0;
         bool StartPending = false;
         std::chrono::steady_clock::time_point StartAt{};
@@ -55,7 +58,7 @@
 
     std::vector<fasnet::Connection::Message> OnlineInbox;
 
-    bool IsMulti = false;   // サーバーのルームに参加している
+    bool IsMulti = false;   // 部屋に参加している
 
     static uint64_t SteadyMs();
     const fasnet::PlayerInfo* MyPlayer() const;
@@ -65,19 +68,15 @@
     static fasnet::ScoreState ToScore(const JudgeData& judge);
     static void FromScore(JudgeData& judge, const fasnet::ScoreState& score);
 
-    // 画面に出す接続先: IP アドレス・ホスト名は伏せてポートだけ出す (配信・スクリーンショットで漏れないように。C のコピーでは実際の値)
-    static std::string HiddenAddress(uint16_t port);
-    void OnlineConnect(const std::string& address, uint16_t port);
-    void OnlineConnectByAddress();
-#ifndef __ANDROID__
-    // サーバー (FreedomApopicStyleServer.exe。古い名前は MultiServer.exe) の場所: ゲームと同じフォルダ、またはビルド出力の MultiServer フォルダ
-    static std::optional<fs::path> FindMultiServer();
-    // この PC でサーバーを起動 (起動済みならそのまま) して接続し、ホストになる。
-    // サーバーはゲームが終了してルームが空になると自動で終了する
-    void OnlineHostLocal();
-#endif
-    // 「アドレス:ポート」(ポート省略時は設定のポート) を設定に保存して接続する
-    bool OnlineSetTarget(const std::string& text);
+    // このゲームで部屋を使えない時は、その理由 (使える時は空)
+    static std::string OnlineUnavailable();
+    // 部屋を作ってホストになる。部屋コードは、自分が入った後にできる
+    void OnlineHostRoom();
+    // 部屋コードで参加する
+    void OnlineJoinRoom(const std::string& text);
+    void OnlineUpdateRelay();
+    // この PC の中の待ち受け (自分のサーバーか、P2P の通り道) へ、裏でつなぎ始める
+    void OnlineStartConnect(uint16_t port);
     void OnlineUpdatePreview();
     void OnlineStopPreview();
     void OnlineWipeSong();
@@ -95,9 +94,4 @@
 
     void CopyRoomScores();
 
-#ifndef __ANDROID__
-    static constexpr int JoinMenuCount = 3;
-#else
-    static constexpr int JoinMenuCount = 2;     // サーバーの起動は Windows のみ
-#endif
 #endif // FAS_GAME_MEMBER_DECLARATIONS

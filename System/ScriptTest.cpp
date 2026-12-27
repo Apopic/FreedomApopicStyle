@@ -38,6 +38,15 @@
 //   expect auto on|off               オートプレイの設定
 //   expect notes <数>                譜面制作で開いているコースの音符の数
 //   expect cursor <小節> <位置>      譜面制作のカーソル
+//   room host               部屋コードの部屋を作る (Epic につなぐ。UnitTests/play-room.ps1 から使う)
+//   room join <コード>      部屋コードで参加する
+//   room write|read         部屋コードを、結果と同じフォルダの room-code.txt に書く・そこから読んで参加する
+//   room wait               room-code.txt ができるまで待つ (相手がログインした後に newid を使うため)
+//   room members <人数>     待機室がその人数になるまで待つ
+//   room ready              全員が曲を読み終わり、始められるようになるまで待つ
+//   room failed <文字>      つながらず、理由にその文字が入る
+//   room newid|relay        別の利用者としてつなぐ (同じ PC で 2 人分を試す時)・必ず中継を通す
+//   expect lanes <数>       演奏しているレーンの数
 //   log <見出し>            今の状態を結果に書く
 //   click <x> <y> [right]  その位置をクリックする (スキンの解像度の座標)
 //   editor <パス>           譜面制作でその譜面を開く (パスはゲームのフォルダから)
@@ -426,6 +435,46 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         Script.FramesFrom = now;
         return true;
     }
+    if (op == "room") {
+        const fs::path share = Script.Report.parent_path() / "room-code.txt";
+        if (a == "host") { OnlineHostRoom(); return true; }
+        if (a == "newid") { Online.Relay.UseNewDeviceId(); return true; }
+        if (a == "relay") { Online.Relay.UseRelayOnly(); return true; }
+        if (a == "join") { OnlineJoinRoom(rest); return true; }
+        if (a == "write") {
+            if (Online.RoomCode.empty() && !Online.Status.empty()) { fail(Online.Status); return true; }
+            if (Online.RoomCode.empty()) { return false; }
+            const fs::path temp = Script.Report.parent_path() / "room-code.tmp";
+            std::ofstream(temp, std::ios::binary) << fasnet::FormatRoomCode(Online.RoomCode);
+            std::error_code ec;
+            fs::rename(temp, share, ec);        // 書きかけを読ませない
+            if (ec) { fail("部屋コードを書けません"); }
+            return true;
+        }
+        if (a == "wait") { std::error_code ec; return fs::is_regular_file(share, ec); }
+        if (a == "read") {
+            std::ifstream in(share, std::ios::binary);
+            std::string code;
+            if (!std::getline(in, code)) { return false; }
+            OnlineJoinRoom(code);
+            return true;
+        }
+        if (a == "members") {
+            if (!IsMulti && !Online.Status.empty()) { fail(Online.Status); return true; }
+            if (!IsMulti || Online.Room.Players.size() != (size_t)svtov<int>(rest)) { return false; }
+            const int route = Online.Relay.Status().Route;
+            Script.Log.push_back("     " + line + " (" + std::to_string(elapsed) + " 秒" + (route == 1 ? " / 直接" : route == 2 ? " / 中継" : "") + ")");
+            return true;
+        }
+        if (a == "ready") { return IsHost() && Online.Room.CanStart(); }
+        if (a == "failed") {
+            if (Online.Status.empty()) { return false; }
+            check(Online.Status.find(rest) != std::string::npos, "[" + Online.Status + "]");
+            return true;
+        }
+        fail("room の種類が違います");
+        return true;
+    }
     if (op == "log") {
         std::string judged;
         if (!Chart.Judge.empty()) {     // 演奏する前は空
@@ -462,6 +511,9 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         else if (a == "message") {
             const std::string want = rest.substr(std::min(rest.size(), b.size())).empty() ? b : rest;
             check(SelectMessage.find(want) != std::string::npos, "[" + SelectMessage + "]");
+        }
+        else if (a == "lanes") {
+            check(LaneCount() == (size_t)svtov<int>(b), std::to_string(LaneCount()) + " レーン" + (IsMulti ? " / RTT " + std::to_string((int)Online.RttMs) + " ms" : ""));
         }
         else if (a == "bad") {
             const uint64_t bad = Chart.Judge.empty() ? 0 : Chart.Judge[0].Bad;

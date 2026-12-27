@@ -10,10 +10,10 @@ void Game::MultiRoomEnd() {
     OnlineStopPreview();
     Online.TransferMode = false;
 #ifndef __ANDROID__
-    if (Online.AddressEditing) {
-        sys::EndTextInput(Online.AddressHandle);
-        Online.AddressHandle = 0;
-        Online.AddressEditing = false;
+    if (Online.CodeEditing) {
+        sys::EndTextInput(Online.CodeHandle);
+        Online.CodeHandle = 0;
+        Online.CodeEditing = false;
     }
 #endif
 }
@@ -67,32 +67,35 @@ void Game::MultiRoomDraw() {
     const float resx = (float)Skin.Info.Resolution.X;
 
     if (!IsMulti) {
-        if (Online.Connecting || Online.Net.IsStarted()) {
-            FitDraw(font.String, { 16, 16 }, white, black, "サーバーに接続しています... (" + Online.Target + ")", resx - (16) - 16.0f);
+        if (Online.Connecting || Online.Net.IsStarted() || Online.RelayState == OnlineData::RelayUse::Joining) {
+            const std::string code = " (" + fasnet::FormatRoomCode(Online.RoomCode) + ")";
+            const std::string doing = Online.Server ? "部屋を作っています..." : Online.RelayState == OnlineData::RelayUse::Joining ? "部屋を探しています..." + code : "ホストに接続しています..." + code;
+            FitDraw(font.String, { 16, 16 }, white, black, doing, resx - (16) - 16.0f);
             FitDraw(font.String, { 16, bottom }, white, black, "Esc: 中止", resx - (16) - 16.0f);
             return;
         }
-        if (!Online.Status.empty()) {
-            FitDraw(font.String, { 16, 16 }, gfx::Rgb(255, 160, 160), black, Online.Status, resx - (16) - 16.0f);
+        static const std::string unavailable = OnlineUnavailable();
+        if (const std::string& message = unavailable.empty() ? Online.Status : unavailable; !message.empty()) {
+            FitDraw(font.String, { 16, 16 }, gfx::Rgb(255, 160, 160), black, message, resx - (16) - 16.0f);
         }
-        const std::string items[3] = {
-            "サーバーに接続  (" + HiddenAddress(Config.ServerPort) + "  アドレスは Config の「オンライン」で変更)",
-            "接続先 (アドレス:ポート) を入力して接続",
-            "この PC でサーバーを起動してホストになる  (ポート " + std::to_string(Config.ServerPort) + ")",
-        };
-        for (int i = 0; i < JoinMenuCount; ++i) {
+        if (!unavailable.empty()) {
+            FitDraw(font.String, { 16, bottom }, white, black, "Esc: 戻る", resx - (16) - 16.0f);
+            return;
+        }
+        static constexpr const char* items[] = { "部屋を作る  (部屋コードで招待)", "部屋コードを入力して参加" };
+        for (int i = 0; i < (int)std::size(items); ++i) {
             const bool selected = Online.JoinMenu == i;
-            FitDraw(font.String, { 48, 96.0f + 56.0f * i }, selected ? gfx::Rgb(255, 220, 0) : white, black, (selected ? "> " : "  ") + items[i], resx - (48) - 16.0f);
+            FitDraw(font.String, { 48, 96.0f + 56.0f * i }, selected ? gfx::Rgb(255, 220, 0) : white, black, std::string(selected ? "> " : "  ") + items[i], resx - (48) - 16.0f);
         }
 #ifndef __ANDROID__
-        if (Online.AddressEditing) {
-            const int x = 72, y = 96 + 56 * JoinMenuCount + 16;
+        if (Online.CodeEditing) {
+            const int x = 72, y = 96 + 56 * (int)std::size(items) + 16;
             gfx::SetBlend(gfx::Blend::Alpha, 200);
             gfx::Box((float)(x - 12), (float)(y - 8), (float)(Skin.Info.Resolution.X - 48), (float)(y + (int)font.String.Size + 16), gfx::Rgb(0, 0, 0), true);
             gfx::SetBlend(gfx::Blend::None);
             gfx::Box((float)(x - 12), (float)(y - 8), (float)(Skin.Info.Resolution.X - 48), (float)(y + (int)font.String.Size + 16), gfx::Rgb(255, 220, 0), false);
-            DrawTextInput(x, y, Online.AddressHandle);
-            FitDraw(font.String, { 16, bottom }, white, black, "アドレス:ポート を入力して Enter (例: 192.168.0.2:8080 / Esc: キャンセル)", resx - (16) - 16.0f);
+            DrawTextInput(x, y, Online.CodeHandle);
+            FitDraw(font.String, { 16, bottom }, white, black, "部屋コード を入力して Enter (例: ABCD-EFGH / Esc: キャンセル)", resx - (16) - 16.0f);
             return;
         }
 #endif
@@ -245,7 +248,10 @@ void Game::MultiRoomDraw() {
     drawFooter(0, white, help);
 
     std::string status = "Ping " + std::to_string((int)Online.RttMs) + "ms";
-    status += "  " + Online.Target;
+    if (Online.RelayState == OnlineData::RelayUse::Guest) {
+        const int route = Online.Relay.Status().Route;
+        if (route != 0) { status += route == 2 ? " (中継)" : " (直接)"; }
+    }
     if (const size_t pending = Online.Net.PendingBulkBytes(); pending > 0) {
         status += "  曲データを送信中 (残り " + FormatNumber(pending / (1024.0 * 1024.0), 1) + "MB)";
     }
@@ -255,11 +261,8 @@ void Game::MultiRoomDraw() {
     }
     drawFooter(1, white, status);
 
-    // 招待用の接続先 (C: コピー / V: 切り替え)
-    if (!Online.Addresses.empty()) {
-        const auto& a = Online.Addresses[std::clamp(Online.AddressIndex, 0, (int)Online.Addresses.size() - 1)];
-        drawFooter(2, gfx::Rgb(255, 230, 120), "接続先 (" + a.Label + "): " + HiddenAddress(a.Port) + (Online.Addresses.size() > 1 ? "   C: コピー  V: 切り替え" : "   C: コピー"));
-    }
+    // 招待用の部屋コード
+    drawFooter(2, gfx::Rgb(255, 230, 120), Online.RoomCode.empty() ? "部屋コードを作っています..." : "部屋コード: " + fasnet::FormatRoomCode(Online.RoomCode) + "   C: コピー");
     if (showNotice) {
         drawFooter(3, gfx::Rgb(160, 255, 160), Online.Notice);
     }
@@ -295,49 +298,44 @@ void Game::MultiRoomProc() {
 
     if (!IsMulti) {
 #ifndef __ANDROID__
-        // 接続先の入力中
-        if (Online.AddressEditing) {
-            const int state = sys::TextInputState(Online.AddressHandle);
+        // 部屋コードの入力中
+        if (Online.CodeEditing) {
+            const int state = sys::TextInputState(Online.CodeHandle);
             if (state != 0) {
                 if (state == 1) {
-                    const std::string buf = sys::TextInputString(Online.AddressHandle);
-                    if (OnlineSetTarget(buf)) { OnlineConnectByAddress(); }
+                    const std::string buf = sys::TextInputString(Online.CodeHandle);
+                    OnlineJoinRoom(buf);
                 }
-                sys::EndTextInput(Online.AddressHandle);
-                Online.AddressHandle = 0;
-                Online.AddressEditing = false;
+                sys::EndTextInput(Online.CodeHandle);
+                Online.CodeHandle = 0;
+                Online.CodeEditing = false;
                 // 確定に使った Enter が次のフレームで「参加」として誤動作しないようにする
                 Input::GetInstance().ResyncKeys();
             }
             return;
         }
 #endif
-        const bool busy = Online.Connecting || Online.Net.IsStarted();
+        const bool busy = Online.Connecting || Online.Net.IsStarted() || Online.RelayState == OnlineData::RelayUse::Joining;
+        static const bool available = OnlineUnavailable().empty();
         auto JoinProc = [&] {
-            if (busy) { return; }
+            if (busy || !available) { return; }
             Skin.Base->MultiRoom.SE.Don.Play();
             if (Online.JoinMenu == 0) {
-                OnlineConnectByAddress();
+                OnlineHostRoom();
                 return;
             }
 #ifndef __ANDROID__
-            if (Online.JoinMenu == 2) {
-                OnlineHostLocal();
-                return;
-            }
-            Online.AddressHandle = sys::BeginTextInput("", (size_t)(255), false);
-            ((void)0);
+            Online.CodeHandle = sys::BeginTextInput("", (size_t)(255), false);
             sys::SetTextInputFont(Skin.Base->MultiRoom.Font.String.Handle);
-            // 入力欄には前の接続先を入れない (画面に IP アドレスを出さないため)
-            Online.AddressEditing = true;
+            Online.CodeEditing = true;
 #else
-            if (OnlineSetTarget(GetInputText("アドレス:ポート"))) { OnlineConnectByAddress(); }
+            OnlineJoinRoom(GetInputText("部屋コード"));
 #endif
             };
         auto MoveProc = [&](int dir) {
-            if (busy) { return; }
+            if (busy || !available) { return; }
             Skin.Base->MultiRoom.SE.Ka.Play();
-            Online.JoinMenu = std::clamp(Online.JoinMenu + dir, 0, JoinMenuCount - 1);
+            Online.JoinMenu = std::clamp(Online.JoinMenu + dir, 0, 1);
             };
 #ifndef __ANDROID__
         Input::GetInstance().HitKeyProcess(VK_UP, KeyState::Down, [&] { MoveProc(-1); });
@@ -457,13 +455,11 @@ void Game::MultiRoomProc() {
     Input::GetInstance().HitKeyProcess(VK_F1, KeyState::Down, ConfigInputProc);
     Input::GetInstance().HitKeyProcess(VK_ESCAPE, KeyState::Down, BackInputProc);
     Input::GetInstance().HitKeyProcess('C', KeyState::Down, [&] {
-        if (Online.Addresses.empty()) { return; }
-        const auto& a = Online.Addresses[std::clamp(Online.AddressIndex, 0, (int)Online.Addresses.size() - 1)];
-        if (sys::SetClipboard(a.Text()), true) {
-            Skin.Base->MultiRoom.SE.Don.Play();
-            Online.Notice = "接続先をコピーしました (" + a.Label + ")";
-            Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-        }
+        if (Online.RoomCode.empty()) { return; }
+        sys::SetClipboard(fasnet::FormatRoomCode(Online.RoomCode));
+        Skin.Base->MultiRoom.SE.Don.Play();
+        Online.Notice = "部屋コードをコピーしました";
+        Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         });
     auto IsDrumKey = [&](int key) {
         for (const auto* keys : { &Config.DonInputLeft, &Config.DonInputRight, &Config.KaInputLeft, &Config.KaInputRight }) {
@@ -484,11 +480,6 @@ void Game::MultiRoomProc() {
             Skin.Base->MultiRoom.SE.Ka.Play();
             });
     }
-    Input::GetInstance().HitKeyProcess('V', KeyState::Down, [&] {
-        if (Online.Addresses.size() < 2) { return; }
-        Skin.Base->MultiRoom.SE.Ka.Play();
-        Online.AddressIndex = (Online.AddressIndex + 1) % (int)Online.Addresses.size();
-        });
 #else
     Touch.Process(TouchType::LeftKa, [&] { KaInputProc(false); });
     Touch.Process(TouchType::RightKa, [&] { KaInputProc(true); });

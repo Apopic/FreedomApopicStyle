@@ -50,6 +50,8 @@
 
 // Socket.h must precede the Windows API headers (Winsock include order).
 #include "Library/Net.hpp"
+#include "Library/RelayRoom.hpp"
+#include "Library/RoomServer.hpp"
 #include "Platform/Gfx.hpp"
 #include "Platform/Text.hpp"
 #include "Platform/Audio.hpp"

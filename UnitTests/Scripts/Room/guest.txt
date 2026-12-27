@@ -1,0 +1,28 @@
+﻿# 部屋コードで 2 人で演奏する (参加者)。play-room.ps1 が host.txt と同時に動かす
+wait Title
+goto MultiRoom
+wait MultiRoom
+# 同じ PC の 2 人目なので、別の利用者としてつなぐ (この PC の ID を作り直すので、ホストがログインした後に)
+room wait
+room newid
+# 無い部屋には入れない
+room join ABCD-EFGH
+room failed 見つかりません
+# ホストが書いた部屋コードで入る
+room read
+room members 2
+log 参加
+hit on
+playing 500
+expect song
+wait Result
+hit off
+expect lanes 2
+log 演奏
+# ホストが待機室に戻し、部屋を閉じる
+wait MultiRoom
+# (Epic からの知らせが遅れた時は「閉じたか、接続が切れました」になる)
+room failed ホストが部屋を閉じ
+key Esc
+wait ModeSelect
+expect noproblem

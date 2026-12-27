@@ -43,96 +43,73 @@ void Game::FromScore(JudgeData& judge, const fasnet::ScoreState& score) {
     judge.Accuracy = score.Accuracy;
 }
 
-std::string Game::HiddenAddress(uint16_t port) { return "***:" + std::to_string(port); }
-
-void Game::OnlineConnect(const std::string& address, uint16_t port) {
-    OnlineDisconnect();
-    auto task = std::make_shared<OnlineConnectTask>();
-    Online.Connecting = task;
-    Online.Target = HiddenAddress(port);
-    std::thread([task, address, port] {
-        bool ok = false;
-        try {
-            if (auto addr = IPAddress::SolveHostName(address)) ok = task->Sock.Connect(addr->Port(port));
-        } catch (...) { ok = false; }
-        task->State = ok ? 1 : 2;
-        }).detach();
-}
-
-void Game::OnlineConnectByAddress() {
-    OnlineConnect(Config.ServerAddress, Config.ServerPort);
-}
-
-#ifndef __ANDROID__
-std::optional<fs::path> Game::FindMultiServer() {
-    const fs::path exe = GetExecutablePath();
-    // ゲームと同じフォルダ → ビルド出力の MultiServer フォルダ。古い名前 (MultiServer.exe) も探す
-    for (const fs::path& dir : { exe, exe / "MultiServer", exe.parent_path() / "MultiServer" }) {
-        for (const char* name : { "FreedomApopicStyleServer.exe", "MultiServer.exe" }) {
-            std::error_code ec;
-            if (const fs::path path = dir / name; fs::is_regular_file(path, ec)) { return path.lexically_normal(); }
-        }
-    }
-    return std::nullopt;
-}
-
-void Game::OnlineHostLocal() {
-    const auto server = FindMultiServer();
-    if (!server) {
-        OnlineDisconnect();
-        Online.Status = "FreedomApopicStyleServer.exe が見つかりません (ゲームと同じフォルダに置いてください)";
-        return;
-    }
-    OnlineDisconnect();
-    auto task = std::make_shared<OnlineConnectTask>();
-    Online.Connecting = task;
-    const uint16_t port = Config.ServerPort;
-    Online.Target = "この PC:" + std::to_string(port);
-    const std::wstring exe = server->wstring();
-    const std::wstring dir = server->parent_path().wstring();
-    const DWORD pid = GetCurrentProcessId();
-    std::thread([task, port, exe, dir, pid] {
-        try {
-        auto addr = IPAddress::SolveHostName("127.0.0.1");
-        if (!addr) { task->State = 2; return; }
-        auto tryconnect = [&] { return task->Sock.Connect(addr->Port(port)); };
-        if (tryconnect()) { task->State = 1; return; }     // 既に起動している
-
-        std::wstring cmd = L"\"" + exe + L"\" " + std::to_wstring(port) + L" --autostart --minimized --parent " + std::to_wstring(pid);
-        STARTUPINFOW si{ sizeof(si) };
-        PROCESS_INFORMATION pi{};
-        if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
-            task->State = 2;
-            return;
-        }
-        CloseHandle(pi.hThread);
-        struct ProcessHandle { HANDLE Value; ~ProcessHandle() { CloseHandle(Value); } } process{pi.hProcess};
-        // 待ち受けを始めるまで最大 8 秒待つ (サーバーが起動に失敗して終了したら諦める)
-        const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-        bool ok = false;
-        while (!ok && std::chrono::steady_clock::now() < limit) {
-            if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) { break; }
-            task->Sock = fasnet::NetSocket();
-            ok = tryconnect();
-        }
-
-        task->State = ok ? 1 : 2;
-        } catch(...) { task->State=2; }
-        }).detach();
-}
-
+std::string Game::OnlineUnavailable() {
+#ifdef __ANDROID__
+    return "Android 版では、まだオンラインで遊べません";
+#else
+    return fasnet::RelayRoom::Available() ? std::string() : "オンラインで遊べません (EOSSDK-Win64-Shipping.dll がゲームと同じフォルダにあるか確かめてください)";
 #endif
-bool Game::OnlineSetTarget(const std::string& text) {
-    const auto target = fasnet::SplitHostPort(text, Config.ServerPort);
-    if (!target) {
-        OnlineDisconnect();
-        Online.Status = "接続先が正しくありません (例: 192.168.0.2:8080)";
-        return false;
+}
+
+void Game::OnlineStartConnect(uint16_t port) {
+    auto task = std::make_shared<OnlineConnectTask>();
+    Online.Connecting = task;
+    std::thread([task, port] {
+        bool ok = false;
+        try { ok = task->Sock.Connect(IPAddress("127.0.0.1", port)); } catch (...) {}
+        task->State = ok ? 1 : 2;
+        }).detach();
+}
+
+void Game::OnlineHostRoom() {
+    OnlineDisconnect();
+    Online.Status = OnlineUnavailable();
+    if (!Online.Status.empty()) { return; }
+    auto server = std::make_unique<fasnet::RoomServer>();
+    if (!server->Start()) { Online.Status = "部屋を作れませんでした (この PC の中で待ち受けできません)"; return; }
+    Online.Server = std::move(server);
+    Online.RelayState = OnlineData::RelayUse::Hosting;
+    OnlineStartConnect(Online.Server->Port());
+}
+
+void Game::OnlineJoinRoom(const std::string& text) {
+    OnlineDisconnect();
+    const std::string code = fasnet::NormalizeRoomCode(text);
+    Online.Status = OnlineUnavailable();
+    if (!Online.Status.empty()) { return; }
+    if (code.empty()) { Online.Status = "部屋コードが正しくありません (例: ABCD-EFGH)"; return; }
+    Online.RoomCode = code;
+    Online.RelayState = OnlineData::RelayUse::Joining;
+    Online.Relay.Join(code);
+}
+
+void Game::OnlineUpdateRelay() {
+    using Use = OnlineData::RelayUse;
+    using Phase = fasnet::RelayStatus::Phase;
+    if (Online.RelayState == Use::None) { return; }
+    const fasnet::RelayStatus status = Online.Relay.Status();
+    if (Online.RelayState == Use::Hosting) {
+        if (!IsMulti) { return; }       // 自分が入ってから部屋コードを作る
+        if (status.State == Phase::Idle) {
+            Online.Relay.Host(Online.Server->Port());
+        }
+        else if (status.State == Phase::Ready && Online.RoomCode.empty()) {
+            Online.RoomCode = status.Code;
+            Online.Notice = "部屋ができました。部屋コードを伝えてください (C でコピー)";
+            Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        }
+        else if (status.State == Phase::Failed) {
+            // 部屋コードが無ければ、誰も入れない
+            OnlineLost((Online.RoomCode.empty() ? "部屋を作れませんでした: " : "部屋が閉じました: ") + status.Error);
+        }
     }
-    Config.ServerAddress = target->first;
-    Config.ServerPort = target->second;
-    Config.Write();
-    return true;
+    else if (status.State == Phase::Failed) {
+        OnlineLost(status.Error);
+    }
+    else if (Online.RelayState == Use::Joining && status.State == Phase::Ready) {
+        Online.RelayState = Use::Guest;
+        OnlineStartConnect(status.Port);
+    }
 }
 
 void Game::OnlineUpdatePreview() {
@@ -190,6 +167,11 @@ void Game::OnlineWipeSong() {
 
 void Game::OnlineDisconnect() {
     Online.Net.Close();
+    if (Online.RelayState != OnlineData::RelayUse::None) { Online.Relay.Leave(); }
+    Online.RelayState = OnlineData::RelayUse::None;
+    Online.Server.reset();
+    Online.RoomCode.clear();
+    Online.LostAt.reset();
     Online.Connecting.reset();     // 接続中のスレッドは完了後に自動で破棄される
     Online.MyId = 0;
     Online.Room = fasnet::RoomState();
@@ -206,8 +188,6 @@ void Game::OnlineDisconnect() {
     Online.ActionTarget = 0;
     Online.RttMs = 0.0;
     Online.Status.clear();
-    Online.Addresses.clear();
-    Online.AddressIndex = 0;
     Online.Notice.clear();
     IsMulti = false;
 }
@@ -222,18 +202,19 @@ void Game::OnlineLost(const std::string& message) {
 }
 
 void Game::OnlineUpdate() {
+    OnlineUpdateRelay();
     if (Online.Connecting) {
         const int state = Online.Connecting->State.load();
         if (state == 1) {
             fasnet::SessionConfig config;
             Online.Net.Start(std::move(Online.Connecting->Sock), config);
             Online.Connecting.reset();
-            Online.JoinDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            Online.JoinDeadline = std::chrono::steady_clock::now()
+                + std::chrono::seconds(Online.RelayState == OnlineData::RelayUse::Guest ? 40 : 15);        // 部屋コードでは、相手への道を探す時間も入る
             Online.Net.Send(fasnet::Msg::Hello, fasnet::Hello{ fasnet::ProtocolVersion, Config.PlayerName, Config.TitleName });
         }
         else if (state == 2) {
-            Online.Connecting.reset();
-            Online.Status = "サーバーに接続できませんでした (" + Online.Target + ")";
+            OnlineLost(Online.Server ? "部屋を作れませんでした (この PC の中で接続できません)" : "ホストに接続できませんでした");
         }
     }
     if (!Online.Net.IsStarted()) {
@@ -250,16 +231,17 @@ void Game::OnlineUpdate() {
         }
     }
     if (!alive) {
-        OnlineLost(!IsMulti
-            ? "参加できませんでした (サーバーが応答しないか、バージョンが違います)"
-            : "サーバーとの接続が切れました");
+        // 部屋の側の理由 (ホストが閉じたなど) は少し遅れて届くことがあるので、参加者は 1 秒まで待つ
+        const auto now = std::chrono::steady_clock::now();
+        if (!Online.LostAt) { Online.LostAt = now; }
+        if (!Online.Server && now - *Online.LostAt < std::chrono::seconds(1)) { return; }
+        OnlineLost(!IsMulti ? "参加できませんでした (ホストが応答しません)" : "ホストが部屋を閉じたか、接続が切れました");
         return;
     }
 
-    // 同じポートを別のプログラムが使っている時などは、つながっても返事が来ない
     const auto now = std::chrono::steady_clock::now();
     if (!IsMulti && now > Online.JoinDeadline) {
-        OnlineLost("サーバーから返事がありません (別のプログラムが同じポートを使っている可能性があります)");
+        OnlineLost(Online.Server ? "部屋を作れませんでした (返事がありません)" : "ホストから返事がありません (ホストの回線を確かめてください)");
         return;
     }
 
@@ -276,26 +258,8 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
     case Msg::Welcome: {
         fasnet::Welcome welcome;
         if (fasnet::Decode(msg.Payload, welcome)) {
-            // 参加した後にもう一度届くのは、サーバーがポートを自動で開けて接続先が変わった時。選んでいた接続先を保つ
-            const bool again = IsMulti;
-            auto isexternal = [](const fasnet::AddressEntry& a) { return a.Label.starts_with("外部"); };
-            const bool hadexternal = std::ranges::any_of(Online.Addresses, isexternal);
-            std::string shown = "LAN";      // 初めは LAN のものを優先して表示する
-            if (again && Online.AddressIndex >= 0 && Online.AddressIndex < (int)Online.Addresses.size()) {
-                const auto& a = Online.Addresses[Online.AddressIndex];
-                shown = a.Label.starts_with("LAN") ? a.Text() : a.Label;
-            }
             Online.MyId = welcome.PlayerId;
-            if (!again) { Online.Status.clear(); }
-            Online.Addresses = std::move(welcome.Addresses);
-            Online.AddressIndex = 0;
-            for (size_t i = 0; i < Online.Addresses.size(); ++i) {
-                if (Online.Addresses[i].Label.starts_with(shown) || Online.Addresses[i].Text() == shown) { Online.AddressIndex = (int)i; break; }
-            }
-            if (again && !hadexternal && std::ranges::any_of(Online.Addresses, isexternal)) {
-                Online.Notice = "インターネットからも参加できるようになりました (接続先を「外部」に切り替えて伝えてください)";
-                Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
-            }
+            Online.Status.clear();
             IsMulti = true;
         }
         break;

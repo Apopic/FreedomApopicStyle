@@ -1,0 +1,35 @@
+﻿# 部屋コードで 2 人で演奏する (ホスト)。play-room.ps1 が guest.txt と同時に動かす
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+goto MultiRoom
+wait MultiRoom
+room host
+room write
+log 部屋
+room members 2
+# 曲を選ぶ (参加者には譜面も音源も無いので、送って届いたものを使う)
+key Enter
+wait SongSelect
+select 曲🎵髙한
+course 3
+play
+wait MultiRoom
+room ready
+hit on
+key Enter
+playing 500
+expect song
+wait Result
+hit off
+expect lanes 2
+log 演奏
+key Esc
+wait MultiRoom
+room members 2
+# 参加者がいるまま、部屋を閉じる (参加者には理由が出る)
+sleep 1
+key Esc
+wait ModeSelect
+expect noproblem

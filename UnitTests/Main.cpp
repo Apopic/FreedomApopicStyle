@@ -3,8 +3,7 @@
 //   UnitTests.exe 名前の一部  その名前を含むテストだけ
 //   UnitTests.exe --no-network  サーバーに実際につなぐテストを除く
 // 失敗が 1 つでもあれば終了コード 1。使うファイルは一時フォルダに作り、終わったら消す。
-#include "../MultiServer/Server.hpp"
-#include "../MultiServer/Upnp.hpp"
+#include "../Library/RoomServer.hpp"
 #include "../Library/ChartCatalog.hpp"
 #include "../Library/ChartFile.hpp"
 #include "../Library/ChartCheck.hpp"
@@ -12,6 +11,8 @@
 #include "../Library/Gamepad.hpp"
 #include "../Library/JiroNumber.hpp"
 #include "../Library/OsuTaiko.hpp"
+#include "../Library/P2pTunnel.hpp"
+#include "../Library/RelayRoom.hpp"
 #include "../Library/PathText.hpp"
 #include "../Library/Replay.hpp"
 #include "../Library/SafeFile.hpp"
@@ -523,15 +524,10 @@ TEST(Net_MessagesRoundTrip) {
     SongInfo badinfo;
     CHECK(!Decode(Encode(info), badinfo));
 }
-TEST(Net_TextAndAddress) {
+TEST(Net_Text) {
     using namespace fasnet;
     CHECK(SanitizeText("a\x01" "b\n\x7F" "c", 10) == "abc");
     CHECK(SanitizeText("あいう", 4) == "あ" && SanitizeText("あいう", 6) == "あい" && SanitizeText("", 4).empty());     // 文字の途中で切らない
-    using Pair = std::pair<std::string, uint16_t>;
-    CHECK(SplitHostPort("1.2.3.4:99") == std::optional<Pair>(Pair{ "1.2.3.4", 99 }));
-    CHECK(SplitHostPort("  example.com \n", 8080) == std::optional<Pair>(Pair{ "example.com", 8080 }));
-    CHECK(SplitHostPort("[::1]:5") == std::optional<Pair>(Pair{ "::1", 5 }));
-    CHECK(!SplitHostPort("") && !SplitHostPort("a:0") && !SplitHostPort("a:70000") && !SplitHostPort("a:b") && !SplitHostPort(":80"));
 }
 TEST(Net_CanStart) {
     using namespace fasnet;
@@ -591,8 +587,7 @@ namespace {
         std::string RejectReason;
         SongReceiver Incoming;
         uint32_t Received = 0;          // 受け取り終えた曲の通し番号
-        int Starts = 0, Hits = 0, Welcomes = 0;
-        std::vector<AddressEntry> Addresses;
+        int Starts = 0, Hits = 0;
         bool RoomBeforeStart = false;   // 開始の合図より先に、演奏中のルームの状態が届いた
 
         TestClient(uint16_t port, const char* name, uint32_t version = ProtocolVersion) {
@@ -606,7 +601,7 @@ namespace {
             Net.Poll(messages);
             for (const auto& m : messages) {
                 switch (m.Type) {
-                case Msg::Welcome: { Welcome w; if (Decode(m.Payload, w)) { Id = w.PlayerId; Addresses = std::move(w.Addresses); ++Welcomes; } break; }
+                case Msg::Welcome: { Welcome w; if (Decode(m.Payload, w)) { Id = w.PlayerId; } break; }
                 case Msg::Reject: { Text t; Decode(m.Payload, t); RejectReason = t.Value; break; }
                 case Msg::RoomState: { RoomState r; if (Decode(m.Payload, r)) { Room = std::move(r); } break; }
                 case Msg::SongBegin: { SongInfo i; if (Decode(m.Payload, i)) { Incoming.Begin(i); } break; }
@@ -652,28 +647,14 @@ namespace {
         client->Net.Close();
         client.reset();
     }
-    // この PC の中だけで待ち受けるサーバー (ファイアウォールの確認が出ない)
     struct LocalServer {
-        std::unique_ptr<fasserver::Server> Srv;
-        std::thread Thread;
+        std::unique_ptr<RoomServer> Srv = std::make_unique<RoomServer>();
         uint16_t Port = 0;
-        LocalServer(const std::function<void(fasserver::ServerOptions&)>& setup = {}) {
-            for (uint16_t port = 39217; port < 39237 && !Srv; ++port) {
-                fasserver::ServerOptions options;
-                options.Port = port;
-                options.LoopbackOnly = true;
-                if (setup) { setup(options); }
-                auto server = std::make_unique<fasserver::Server>(options);
-                std::string error;
-                if (server->Start(error)) { Srv = std::move(server); Port = port; }
-            }
-            if (Srv) { Thread = std::thread([this] { Srv->Run(); }); }
+        LocalServer() {
+            if (Srv->Start()) { Port = Srv->Port(); }
+            else { Srv.reset(); }
         }
-        ~LocalServer() {
-            g_Clients.clear();
-            if (Srv) { Srv->Stop(); }
-            if (Thread.joinable()) { Thread.join(); }
-        }
+        ~LocalServer() { g_Clients.clear(); }
     };
 }
 NETWORK_TEST(Server_JoinAndReject) {
@@ -703,6 +684,29 @@ NETWORK_TEST(Server_JoinAndReject) {
     CHECK(Wait([&] { const auto* p = b->Room.Find(aid); return b->Room.Players.size() == 3 && p && p->IsHost; }));
     a->Net.Send(Msg::TransferHost, U32Value{ c->Id });
     CHECK(Wait([&] { const auto* p = b->Room.Find(c->Id); const auto* q = b->Room.Find(aid); return p && p->IsHost && q && !q->IsHost; }));
+}
+NETWORK_TEST(Server_TwoRoomsAndLoopbackOnly) {
+    // 空いているポートを自分で選ぶので、同じ PC に 2 つあってもぶつからない
+    LocalServer one, two;
+    CHECK(one.Srv && two.Srv && one.Port != 0 && two.Port != 0 && one.Port != two.Port);
+    if (!one.Srv || !two.Srv) { return; }
+    auto a = Join(one.Port, "A"), b = Join(two.Port, "B");
+    CHECK(a->Room.Players.size() == 1 && b->Room.Players.size() == 1 && b->Room.Players[0].IsHost);
+    // ほかの PC からは直接つなげない (この PC の LAN のアドレスで待ち受けていない)
+    char name[256]{};
+    addrinfo hints{}, *found = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (gethostname(name, sizeof(name)) == 0 && getaddrinfo(name, nullptr, &hints, &found) == 0) {
+        sockaddr_in lan = *reinterpret_cast<const sockaddr_in*>(found->ai_addr);
+        freeaddrinfo(found);
+        lan.sin_port = htons(one.Port);
+        if ((ntohl(lan.sin_addr.s_addr) >> 24) != 127) {
+            const SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            CHECK(connect(s, reinterpret_cast<const sockaddr*>(&lan), sizeof(lan)) != 0);
+            closesocket(s);
+        }
+    }
 }
 NETWORK_TEST(Server_PlayWithoutFailedPlayer) {
     LocalServer server;
@@ -780,218 +784,148 @@ NETWORK_TEST(Server_StartWithoutWaitingAndKick) {
     CHECK(again->Id != 0 && Wait([&] { return again->Received != 0; }));        // 入り直せて、途中からでも曲を受け取れる
 }
 
-// ------------------------------------------------------------ ポートの自動開放 (UPnP)
+// ------------------------------------------------------------ ポートを開けない通り道 (P2P)
 
 namespace {
-    // この PC の中だけで動く偽のルーター。miniupnpc が送る命令に、本物と同じ形で答える
-    struct FakeRouter {
-        struct Entry { std::string Client, Inside, Description, Lease; };
-        std::mutex Mutex;
-        std::map<std::string, Entry> Entries;       // 外側のポート → 設定
-        std::string ExternalIp = "203.0.113.5";
-        bool PermanentOnly = false, Refuse = false;
-        int Adds = 0;
-        SOCKET Listener = INVALID_SOCKET;
-        uint16_t Port = 0;
+    // 偽の P2P サービス: 相手ごとに順番どおり届き、送信待ちには上限がある。全員を 1 つのスレッドで進める
+    struct FakeP2p {
+        struct Packet { std::string From, To; std::vector<uint8_t> Data; };
+        struct Link : PacketLink {
+            FakeP2p* Net = nullptr;
+            std::string Name;
+            size_t MaxPacketSize() const override { return 1170; }
+            bool Send(const std::string& peer, std::span<const uint8_t> packet) override {
+                if (packet.size() > MaxPacketSize()) { Net->TooLarge = true; return false; }
+                Net->Most = std::max(Net->Most, Net->Pending[peer] += packet.size());
+                if (Net->Queue.size() >= Net->Limit) { Net->Pending[peer] -= packet.size(); ++Net->Full; return false; }
+                Net->Queue.push_back({ Name, peer, { packet.begin(), packet.end() } });
+                return true;
+            }
+        };
+        std::map<std::string, std::unique_ptr<Link>> Links;
+        std::map<std::string, std::unique_ptr<P2pTunnel>> Tunnels;
+        std::deque<Packet> Queue;
+        bool TooLarge = false;
+        int Full = 0;
+        std::map<std::string, size_t> Pending;      // 相手ごとの、まだ届いていない量
+        size_t Most = 0;
+        size_t Limit = 24, PerTurn = 32;            // 送信待ちの上限と、1 回に届く数
+        std::atomic_int Streams = 0;        // サーバー側につながっている数
+        std::atomic_bool Stop = false, CutA = false;
         std::thread Thread;
 
-        FakeRouter() {
-            WSADATA data{};
-            WSAStartup(MAKEWORD(2, 2), &data);
-            Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            int size = sizeof(addr);
-            bind(Listener, (sockaddr*)&addr, size);
-            listen(Listener, 8);
-            getsockname(Listener, (sockaddr*)&addr, &size);
-            Port = ntohs(addr.sin_port);
+        P2pTunnel& Add(const std::string& name) {
+            auto& link = Links[name] = std::make_unique<Link>();
+            link->Net = this;
+            link->Name = name;
+            return *(Tunnels[name] = std::make_unique<P2pTunnel>(*link));
+        }
+        void Run() {
             Thread = std::thread([this] {
-                for (SOCKET s; (s = accept(Listener, nullptr, nullptr)) != INVALID_SOCKET;) { Serve(s); closesocket(s); }
+                while (!Stop) {
+                    bool moved = false;
+                    for (auto& [name, tunnel] : Tunnels) { moved |= tunnel->Pump(); }
+                    for (size_t n = std::min(Queue.size(), PerTurn); n > 0; --n) {
+                        const Packet packet = std::move(Queue.front());
+                        Queue.pop_front();
+                        Pending[packet.To] -= packet.Data.size();
+                        if (const auto it = Tunnels.find(packet.To); it != Tunnels.end()) { it->second->OnPacket(packet.From, packet.Data); }
+                        moved = true;
+                    }
+                    if (CutA.exchange(false)) { Tunnels["host"]->OnDisconnected("a"); }
+                    Streams = (int)Tunnels["host"]->StreamCount();
+                    if (!moved) { std::this_thread::sleep_for(1ms); }
+                }
             });
         }
-        ~FakeRouter() {
-            closesocket(Listener);
-            Thread.join();
-            WSACleanup();
-        }
-        std::string Url() const { return std::format("http://127.0.0.1:{}/root.xml", Port); }
-        size_t Count() { std::lock_guard lock(Mutex); return Entries.size(); }
-        std::optional<Entry> Get(const std::string& port) {
-            std::lock_guard lock(Mutex);
-            const auto it = Entries.find(port);
-            return it != Entries.end() ? std::optional(it->second) : std::nullopt;
-        }
-        static std::string Arg(const std::string& body, const std::string& name) {
-            const size_t a = body.find("<" + name + ">");
-            const size_t b = body.find("</" + name + ">");
-            return a == std::string::npos || b == std::string::npos ? "" : body.substr(a + name.size() + 2, b - a - name.size() - 2);
-        }
-        void Serve(SOCKET s) {
-            const DWORD timeout = 2000;
-            setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
-            std::string in;
-            char buf[4096];
-            size_t need = std::string::npos;
-            while (need == std::string::npos || in.size() < need) {
-                const int n = recv(s, buf, sizeof(buf), 0);
-                if (n <= 0) { break; }
-                in.append(buf, n);
-                if (const size_t end = in.find("\r\n\r\n"); need == std::string::npos && end != std::string::npos) {
-                    const size_t len = in.find("Content-Length:");
-                    need = end + 4 + (len < end ? (size_t)std::atoi(in.c_str() + len + 15) : 0);
-                }
-            }
-            const auto [status, body] = in.starts_with("GET") ? std::pair{ 200, Description() } : Soap(in);
-            const std::string out = std::format("HTTP/1.1 {}\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                status == 200 ? "200 OK" : "500 Internal Server Error", body.size(), body);
-            send(s, out.data(), (int)out.size(), 0);
-            shutdown(s, SD_SEND);
-        }
-        std::string Description() const {
-            return "<?xml version=\"1.0\"?><root xmlns=\"urn:schemas-upnp-org:device-1-0\"><device>"
-                "<deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType><deviceList><device>"
-                "<deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType><serviceList><service>"
-                "<serviceType>urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1</serviceType><controlURL>/common</controlURL>"
-                "<eventSubURL>/e</eventSubURL><SCPDURL>/c.xml</SCPDURL></service></serviceList><deviceList><device>"
-                "<deviceType>urn:schemas-upnp-org:device:WANConnectionDevice:1</deviceType><serviceList><service>"
-                "<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/control</controlURL>"
-                "<eventSubURL>/e</eventSubURL><SCPDURL>/i.xml</SCPDURL></service></serviceList></device></deviceList></device></deviceList></device></root>";
-        }
-        std::pair<int, std::string> Soap(const std::string& in) {
-            std::lock_guard lock(Mutex);
-            auto error = [](int code) {
-                return std::pair{ 500, std::format("<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>{}</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>", code) };
-            };
-            auto reply = [](const std::string& args) { return std::pair{ 200, "<s:Envelope><s:Body><u:Response>" + args + "</u:Response></s:Body></s:Envelope>" }; };
-            const std::string port = Arg(in, "NewExternalPort");
-            if (in.find("#GetExternalIPAddress") != std::string::npos) {
-                if (ExternalIp.empty()) { return error(501); }      // 未接続のルーター
-                return reply("<NewExternalIPAddress>" + ExternalIp + "</NewExternalIPAddress>");
-            }
-            if (in.find("#GetSpecificPortMappingEntry") != std::string::npos) {
-                const auto it = Entries.find(port);
-                if (it == Entries.end()) { return error(714); }
-                return reply("<NewInternalPort>" + it->second.Inside + "</NewInternalPort><NewInternalClient>" + it->second.Client
-                    + "</NewInternalClient><NewEnabled>1</NewEnabled><NewPortMappingDescription>" + it->second.Description
-                    + "</NewPortMappingDescription><NewLeaseDuration>" + it->second.Lease + "</NewLeaseDuration>");
-            }
-            if (in.find("#AddPortMapping") != std::string::npos) {
-                ++Adds;
-                Entry entry{ Arg(in, "NewInternalClient"), Arg(in, "NewInternalPort"), Arg(in, "NewPortMappingDescription"), Arg(in, "NewLeaseDuration") };
-                if (Refuse) { return error(606); }
-                if (PermanentOnly && entry.Lease != "0") { return error(725); }
-                Entries[port] = entry;      // 上書きを許すルーター (先に確かめないと、ほかの機器の設定を壊す)
-                return reply("");
-            }
-            if (in.find("#DeletePortMapping") != std::string::npos) { return Entries.erase(port) ? reply("") : error(714); }
-            return error(401);
-        }
+        ~FakeP2p() { Stop = true; if (Thread.joinable()) { Thread.join(); } }
     };
 }
-TEST(Upnp_ReservedAddress) {
-    auto reserved = [](const char* ip) { return fasserver::IsReservedAddress(*fasserver::ParseIPv4(ip)); };
-    for (const char* ip : { "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255", "169.254.1.1", "127.0.0.1", "0.0.0.0", "192.0.0.4" }) { CHECK(reserved(ip)); }
-    for (const char* ip : { "8.8.8.8", "172.15.0.1", "172.32.0.1", "100.63.0.1", "100.128.0.1", "192.167.1.1", "203.0.113.5" }) { CHECK(!reserved(ip)); }
-}
-NETWORK_TEST(Upnp_OpenRenewClose) {
-    FakeRouter router;
-    std::atomic_bool stop = false;
-    fasserver::UpnpPortMapper mapper(router.Url());
-    auto r = mapper.Open(8080, stop);
-    CHECK(r.Ok && r.Port == 8080 && fasserver::IpText(r.Ip) == "203.0.113.5");
-    auto entry = router.Get("8080");
-    CHECK(entry && entry->Client == "127.0.0.1" && entry->Inside == "8080" && entry->Lease == "3600");
-    // 延長は同じポートに。外部アドレスが変わっていれば新しい方を返す
-    { std::lock_guard lock(router.Mutex); router.ExternalIp = "198.51.100.7"; }
-    r = mapper.Open(8080, stop);
-    CHECK(r.Ok && r.Port == 8080 && fasserver::IpText(r.Ip) == "198.51.100.7" && router.Adds == 2 && router.Count() == 1);
-    CHECK(mapper.Close() && router.Count() == 0);
-    CHECK(!mapper.Close());
-}
-NETWORK_TEST(Upnp_KeepsOthersMappings) {
-    FakeRouter router;
-    std::atomic_bool stop = false;
-    // ほかの機器が使っているポートは避け、設定も壊さない
-    router.Entries["8080"] = { "192.168.0.9", "8080", "camera", "0" };
-    {
-        fasserver::UpnpPortMapper mapper(router.Url());
-        const auto r = mapper.Open(8080, stop);
-        CHECK(r.Ok && r.Port == 8081 && router.Get("8081") && router.Get("8081")->Inside == "8080");
-        CHECK(mapper.Open(8080, stop).Port == 8081 && mapper.Close());
-        CHECK(router.Count() == 1 && router.Get("8080")->Description == "camera");
-    }
-    // 利用者が自分で開けたものは、そのまま使い、閉じない
-    router.Entries["8080"] = { "127.0.0.1", "8080", "my rule", "0" };
-    {
-        fasserver::UpnpPortMapper mapper(router.Url());
-        const auto r = mapper.Open(8080, stop);
-        CHECK(r.Ok && r.Port == 8080 && !mapper.Close() && router.Get("8080") && router.Get("8080")->Description == "my rule");
-    }
-    // 前回、閉じられずに終わった分は引き継いで閉じる
-    router.Entries["8080"] = { "127.0.0.1", "8080", fasserver::UpnpPortMapper::Description, "0" };
-    {
-        fasserver::UpnpPortMapper mapper(router.Url());
-        CHECK(mapper.Open(8080, stop).Port == 8080 && mapper.Close() && router.Count() == 0);
-    }
-}
-NETWORK_TEST(Upnp_Failures) {
-    std::atomic_bool stop = false;
-    FakeRouter router;
-    fasserver::UpnpPortMapper mapper(router.Url());
-    router.ExternalIp = "100.70.1.2";       // プロバイダの NAT の内側: 開けても届かないので、開けない
-    auto r = mapper.Open(8080, stop);
-    CHECK(!r.Ok && !r.Message.empty() && router.Adds == 0);
-    for (const char* none : { "", "0.0.0.0" }) {
-        { std::lock_guard lock(router.Mutex); router.ExternalIp = none; }
-        r = mapper.Open(8080, stop);
-        CHECK(!r.Ok && r.Message.find("外部アドレスがありません") != std::string::npos && router.Adds == 0);
-    }
-    { std::lock_guard lock(router.Mutex); router.ExternalIp = "203.0.113.5"; router.Refuse = true; }
-    r = mapper.Open(8080, stop);
-    CHECK(!r.Ok && r.Message.find("606") != std::string::npos && !mapper.Close());
-    { std::lock_guard lock(router.Mutex); router.Refuse = false; router.PermanentOnly = true; }     // 期限に対応していないルーター
-    CHECK(mapper.Open(8080, stop).Ok && router.Get("8080") && router.Get("8080")->Lease == "0");
-    CHECK(mapper.Close() && router.Count() == 0);
-}
-NETWORK_TEST(Server_PortMapping) {
-    struct Mapper : fasserver::PortMapper {
-        std::atomic_bool Go = false, Closed = false;
-        std::atomic_int Opens = 0;
-        fasserver::PortMapResult Open(uint16_t port, const std::atomic_bool& stop) override {
-            while (!Go && !stop) { std::this_thread::sleep_for(2ms); }
-            fasserver::PortMapResult r;
-            r.Ok = ++Opens != 3;            // 3 回目だけ失敗する
-            r.Ip = { 203, 0, 113, 5 };
-            r.Port = (uint16_t)(port + 1);
-            r.Message = r.Ok ? "opened" : "failed";
-            return r;
-        }
-        bool Close() override { Closed = true; return true; }
-    };
-    auto mapper = std::make_shared<Mapper>();
-    LocalServer server([&](fasserver::ServerOptions& o) { o.Mapper = mapper; o.RenewInterval = 400ms; o.MapRetryInterval = 400ms; });
+NETWORK_TEST(P2p_PlayThroughTunnel) {
+    LocalServer server;
     if (!server.Srv) { CHECK(false); return; }
-    // 開け終わる前に入った人にも、開いた後で「外部」の接続先が届く
-    auto h = Join(server.Port, "H");
-    auto external = [](const TestClient& c) -> const AddressEntry* {
-        for (const auto& a : c.Addresses) { if (a.Label == "外部") { return &a; } }
-        return nullptr;
-    };
-    const uint32_t id = h->Id;
-    CHECK(id != 0 && !external(*h) && server.Srv->GetSnapshot().PortMap == fasserver::PortMapState::Working);
-    mapper->Go = true;
-    CHECK(Wait([&] { return external(*h) != nullptr; }) && external(*h)->Text() == std::format("203.0.113.5:{}", server.Port + 1));
-    CHECK(h->Id == id && h->Welcomes == 2);
-    auto a = Join(server.Port, "A");
-    CHECK(external(*a) != nullptr);
-    CHECK(Wait([&] { return mapper->Opens >= 2; }) && Never([&] { return h->Welcomes > 2 && external(*h); }));  // 変わらない延長では知らせない
-    CHECK(Wait([&] { return external(*h) == nullptr; }));       // 開けられなくなったら外す
-    CHECK(Wait([&] { return external(*h) != nullptr; }));       // また開いたら戻す
+    FakeP2p net;
+    net.Add("host").Serve(server.Port);
+    const uint16_t pa = net.Add("a").Listen("host"), pb = net.Add("b").Listen("host");
+    CHECK(pa != 0 && pb != 0);
+    net.Run();
+    // ホストは直接、ほかの 2 人は通り道から入る
+    auto h = Join(server.Port, "H"), a = Join(pa, "A"), b = Join(pb, "B");
+    CHECK(Wait([&] { return h->Room.Players.size() == 3; }) && net.Streams == 2);
+    // 送信待ちの上限より大きい曲が、欠けずに両方へ届く
+    h->SendSong();
+    CHECK(Wait([&] { return a->Received != 0 && b->Received != 0; }, 10000));
+    CHECK(a->Incoming.Take().has_value() && b->Incoming.Take().has_value() && net.Full > 0);
+    // 通り道の側からも送れる
+    a->Net.Send(Msg::SetName, Text{ "名前" });
+    CHECK(Wait([&] { const auto* p = b->Room.Find(a->Id); return p && p->Name == "名前"; }));
+    // 抜けたら相手側にも伝わり、同じ相手がもう一度入れる
+    const uint32_t oldid = b->Id;
+    Leave(b);
+    CHECK(Wait([&] { return h->Room.Players.size() == 2 && net.Streams == 1; }));
+    b = Join(pb, "B2");
+    CHECK(b->Id != 0 && b->Id != oldid && Wait([&] { return h->Room.Players.size() == 3; }));
+    // P2P の接続が切れた人は退出になる
+    const uint32_t aid = a->Id;
+    net.CutA = true;
+    CHECK(Wait([&] { return h->Room.Find(aid) == nullptr && h->Room.Players.size() == 2; }));
+    Leave(b);
+    Leave(h);
+    net.Stop = true;
+    net.Thread.join();
+    CHECK(!net.TooLarge);
+}
+NETWORK_TEST(P2p_WindowKeepsSmallMessagesFast) {
+    // P2P サービスが際限なく預かっても、通り道の側で送りすぎない
+    LocalServer server;
+    if (!server.Srv) { CHECK(false); return; }
+    FakeP2p net;
+    net.Limit = SIZE_MAX;
+    net.PerTurn = 4;
+    net.Add("host").Serve(server.Port);
+    const uint16_t port = net.Add("a").Listen("host");
+    net.Run();
+    auto h = Join(server.Port, "H"), a = Join(port, "A");
+    CHECK(h->Id != 0 && a->Id != 0);
+    h->SendSong();
+    CHECK(Wait([&] { return a->Received != 0; }, 10000) && a->Incoming.Take().has_value());
+    Leave(a);
+    Leave(h);
+    net.Stop = true;
+    net.Thread.join();
+    CHECK(net.Most > P2pTunnel::WindowBytes / 2 && net.Most < P2pTunnel::WindowBytes + 8 * 1024 && net.Full == 0);
+}
+TEST(RoomCode_Normalize) {
+    CHECK(NormalizeRoomCode("ABCD-EFGH") == "ABCDEFGH" && NormalizeRoomCode(" abcd efgh\n") == "ABCDEFGH");
+    CHECK(NormalizeRoomCode("ａｂｃｄ－ＥＦＧ２") == "ABCDEFG2");
+    CHECK(NormalizeRoomCode("ABCDEFG").empty() && NormalizeRoomCode("ABCDEFGHJ").empty() && NormalizeRoomCode("").empty());
+    CHECK(NormalizeRoomCode("ABCDEFG0").empty() && NormalizeRoomCode("ABCDEFGI").empty() && NormalizeRoomCode("あいう").empty() && NormalizeRoomCode("ABCDEFG\xEF").empty());
+    CHECK(NormalizeRoomCode("192.168.0.2:8080").empty() && FormatRoomCode("ABCDEFGH") == "ABCD-EFGH" && RoomCodeChars.size() == 32);
+}
+NETWORK_TEST(P2p_RejectAndNoServer) {
+    LocalServer server;
+    if (!server.Srv) { CHECK(false); return; }
+    FakeP2p net;
+    net.Add("host").Serve(server.Port);
+    const uint16_t port = net.Add("a").Listen("host");
+    const uint16_t nowhere = net.Add("b").Listen("nobody");
+    net.Run();
+    // サーバーがすぐに切っても、断られた理由は届く
+    auto old = std::make_unique<TestClient>(port, "old", ProtocolVersion - 1);
+    g_Clients.push_back(old.get());
+    CHECK(Wait([&] { return !old->RejectReason.empty(); }) && Wait([&] { return !old->Net.IsAlive() && net.Streams == 0; }, 5000));
+    // 相手がいない時は、入れないだけで止まらない
+    auto lost = std::make_unique<TestClient>(nowhere, "lost");
+    g_Clients.push_back(lost.get());
+    CHECK(Never([&] { return lost->Id != 0; }));
+    Leave(lost);
+    Leave(old);
+    // サーバーが止まったら、参加者側の接続も閉じる
+    auto a = Join(port, "A");
+    CHECK(a->Id != 0);
     server.Srv->Stop();
-    server.Thread.join();
-    CHECK(mapper->Closed);
+    CHECK(Wait([&] { return !a->Net.IsAlive(); }, 5000));
+    Leave(a);
 }
 
 // ------------------------------------------------------------ 実行

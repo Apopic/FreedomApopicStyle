@@ -18,15 +18,6 @@ std::string Game::DiscordText(std::string text) {
     return text;
 }
 
-const fasnet::AddressEntry* Game::DiscordJoinAddress() const {
-    for (const char* prefix : { "外部", "LAN" }) {
-        for (const auto& a : Online.Addresses) {
-            if (a.Label.starts_with(prefix)) { return &a; }
-        }
-    }
-    return nullptr;
-}
-
 void Game::DiscordUpdate() {
 #ifndef __ANDROID__
     auto& rpc = DiscordRpc::GetInstance();
@@ -38,13 +29,8 @@ void Game::DiscordUpdate() {
             // 演奏中・読み込み中は参加しない (オンラインのルームにいる時も)
             if (!IsMulti && !e.Secret.empty() && NowScene != Scene::Playing && NowScene != Scene::Loading) {
                 NowScene = Scene::MultiRoom;
-                // 招待の接続先は設定に保存しない (自分のいつものサーバーを上書きしない)
-                if (const auto target = fasnet::SplitHostPort(e.Secret)) {
-                    OnlineConnect(target->first, target->second);
-                }
-                else {
-                    Online.Status = "Discord から受け取った接続先が正しくありません";
-                }
+                if (e.Secret.starts_with("room:")) { OnlineJoinRoom(e.Secret.substr(5)); }
+                else { Online.Status = "Discord から受け取った部屋コードが正しくありません"; }
             }
         }
         else if (IsMulti) {
@@ -94,13 +80,13 @@ void Game::DiscordUpdate() {
     if (IsMulti) {
         const size_t players = Online.Room.Players.size();
         if (!activity.contains("state")) { activity["state"] = DiscordText("ルーム " + std::to_string(players) + " / " + std::to_string(fasnet::MaxPlayers) + " 人"); }
-        // 参加ボタン: 演奏中でなく、空きがあり、他の人が使える接続先がある時だけ
-        const auto* address = DiscordJoinAddress();
-        if (address != nullptr && Online.Room.Phase != fasnet::RoomPhase::Playing && players < fasnet::MaxPlayers) {
+        // 参加ボタン: 演奏中でなく、空きがあり、部屋コードができている時だけ
+        const std::string secret = "room:" + Online.RoomCode;
+        if (!Online.RoomCode.empty() && Online.Room.Phase != fasnet::RoomPhase::Playing && players < fasnet::MaxPlayers) {
             char id[32];
-            std::snprintf(id, sizeof(id), "fas-%016llx", (unsigned long long)std::hash<std::string>{}(address->Text()));
+            std::snprintf(id, sizeof(id), "fas-%016llx", (unsigned long long)std::hash<std::string>{}(secret));
             activity["party"] = { { "id", id }, { "size", { (int)std::max<size_t>(players, 1), (int)fasnet::MaxPlayers } } };
-            activity["secrets"] = { { "join", address->Text() } };
+            activity["secrets"] = { { "join", secret } };
         }
     }
     rpc.SetActivity(activity);

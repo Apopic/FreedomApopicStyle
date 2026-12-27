@@ -26,7 +26,7 @@ public:
 
     struct Event {
         enum class Type { Join, JoinRequest } Kind;
-        std::string Secret;         // Join: 参加用の秘密 (= サーバーの「アドレス:ポート」)
+        std::string Secret;         // Join: 参加用の秘密 (= 「room:部屋コード」)
         std::string UserId;         // JoinRequest: 参加を希望したユーザー
         std::string UserName;
     };

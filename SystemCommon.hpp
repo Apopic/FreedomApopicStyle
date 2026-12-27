@@ -62,8 +62,6 @@ public:
         JSONDATA(TitleName);
         JSONDATA(AutoPlay);
         JSONDATA(PauseDisplay);
-        JSONDATA(ServerAddress);
-        JSONDATA(ServerPort);
         JSONDATA(DiscordRPC);
         JSONDATA(RandomRate);
         JSONDATA(HiddenLevel);
@@ -159,8 +157,6 @@ public:
                 JSONDATA(TitleName),
                 JSONDATA(AutoPlay),
                 JSONDATA(PauseDisplay),
-                JSONDATA(ServerAddress),
-                JSONDATA(ServerPort),
                 JSONDATA(DiscordRPC),
                 JSONDATA(RandomRate),
                 JSONDATA(HiddenLevel),
@@ -302,8 +298,6 @@ public:
     std::string PlayerName = "NoName";
     std::string TitleName = "";         // 称号 (名札の名前の上に表示。空なら表示しない)
 
-    std::string ServerAddress = "localhost";
-    uint16_t ServerPort = 8080;
     bool DiscordRPC = true;             // Discord にステータスを表示する (アプリケーション ID はゲームに組み込み)
 
     bool AutoPlay = false;

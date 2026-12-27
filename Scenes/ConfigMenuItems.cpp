@@ -225,16 +225,12 @@ void Game::BuildConfigItems() {
     };
     cats.push_back(std::move(view));
 
+#ifndef __ANDROID__
     // ---- オンライン ----
     ConfigCategory online{ "オンライン" };
-    online.Items.push_back(Text("ServerAddress", "MultiServer を起動している PC のアドレス", Config.ServerAddress, 255));
-    online.Items.push_back(Number("ServerPort", "MultiServer の待ち受けポート", Config.ServerPort, 1, 65535, 1, 0));
-#ifndef __ANDROID__
     online.Items.push_back(Bool("DiscordRPC", "Discord にプレイ中の曲を表示し、フレンドに参加ボタンを出す", Config.DiscordRPC));
-#endif
     cats.push_back(std::move(online));
 
-#ifndef __ANDROID__
     // ---- 外部ツール ----
     ConfigCategory toolcat{ "動画とツール" };
     // ---- リプレイを動画に書き出す ----

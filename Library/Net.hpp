@@ -1,6 +1,6 @@
 ﻿#pragma once
 // FreedomApopicStyle オンラインプレイ用の通信プロトコル。
-// ゲーム本体 (Windows / Android) と MultiServer の両方から使うため、描画・音声などには依存しないこと。
+// ゲームと、部屋のサーバー (RoomServer.hpp) の両方から使うため、描画・音声などには依存しないこと。
 //
 // ■ 接続の流れ
 //   1. 鍵交換 (平文):  ClientHello / ServerHello で X25519 の公開鍵とノンスを交換する
@@ -41,7 +41,7 @@
 
 namespace fasnet {
 
-    inline constexpr uint32_t ProtocolVersion = 7;
+    inline constexpr uint32_t ProtocolVersion = 8;
     inline constexpr uint32_t HandshakeMagic = 0x33484146;          // "FAH3"
     inline constexpr uint32_t FrameMagic = 0x33534146;              // "FAS3"
     inline constexpr uint32_t MaxFrameSize = 1024 * 1024;           // 暗号化フレーム 1 つの上限
@@ -53,7 +53,6 @@ namespace fasnet {
     inline constexpr size_t MaxNameLength = 48;                     // UTF-8 のバイト数
     inline constexpr size_t MaxTextLength = 1024;
     inline constexpr uint32_t StartDelayMs = 3000;                  // Start 受信から演奏開始までの猶予
-    inline constexpr uint16_t DefaultPort = 8080;
 
     enum class Msg : uint32_t {
         Hello = 1,      // C->S  Hello
@@ -223,6 +222,10 @@ namespace fasnet {
         void Read(Reader& r) { Value = r.Get<uint64_t>(); }
     };
 
+    inline std::string VersionMismatch(uint32_t guest) {
+        return std::string("ゲームの版が違います。") + (guest < ProtocolVersion ? "あなた" : "部屋を作った人") + "のゲームを新しくしてください";
+    }
+
     struct Hello {
         uint32_t Version = ProtocolVersion;
         std::string Name;
@@ -236,75 +239,11 @@ namespace fasnet {
         }
     };
 
-    inline constexpr size_t MaxAddresses = 8;
-
-    // サーバーに接続できるアドレス (他の人を招待するため。Discord の「参加」にも使う)
-    struct AddressEntry {
-        std::string Label;              // 「LAN」「外部」など
-        std::string Host;               // IPv4 アドレス
-        uint16_t Port = DefaultPort;
-        std::string Text() const { return Host + ":" + std::to_string(Port); }
-    };
-
     struct Welcome {
         uint32_t PlayerId = 0;
-        std::vector<AddressEntry> Addresses;
-        void Write(Writer& w) const {
-            w.Put(PlayerId);
-            const size_t n = std::min(Addresses.size(), MaxAddresses);
-            w.Put<uint32_t>(static_cast<uint32_t>(n));
-            for (size_t i = 0; i < n; ++i) { w.Str(Addresses[i].Label).Str(Addresses[i].Host).Put(Addresses[i].Port); }
-        }
-        void Read(Reader& r) {
-            PlayerId = r.Get<uint32_t>();
-            Addresses.resize(r.Count(MaxAddresses));
-            for (auto& a : Addresses) {
-                a.Label = r.Str(MaxTextLength);
-                a.Host = r.Str(64);
-                a.Port = r.Get<uint16_t>();
-                if (a.Port == 0) { r.Fail(); }
-            }
-        }
+        void Write(Writer& w) const { w.Put(PlayerId); }
+        void Read(Reader& r) { PlayerId = r.Get<uint32_t>(); }
     };
-
-    // 「ホスト:ポート」「ホスト」(ポートは既定値) を分ける。IPv6 は [addr]:port で書く
-    inline std::optional<std::pair<std::string, uint16_t>> SplitHostPort(std::string_view text, uint16_t defport = DefaultPort) {
-        auto trim = [](std::string_view v) {
-            auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-            while (!v.empty() && space(v.front())) { v.remove_prefix(1); }
-            while (!v.empty() && space(v.back())) { v.remove_suffix(1); }
-            return v;
-        };
-        text = trim(text);
-        if (text.empty() || text.size() > 255) { return std::nullopt; }
-        std::string_view host = text, port;
-        if (text.front() == '[') {
-            const size_t close = text.find(']');
-            if (close == std::string_view::npos) { return std::nullopt; }
-            host = text.substr(1, close - 1);
-            if (close + 1 < text.size()) {
-                if (text[close + 1] != ':') { return std::nullopt; }
-                port = text.substr(close + 2);
-            }
-        }
-        else if (const size_t colon = text.rfind(':'); colon != std::string_view::npos && text.find(':') == colon) {
-            host = text.substr(0, colon);
-            port = text.substr(colon + 1);
-        }
-        if (host.empty()) { return std::nullopt; }
-        uint16_t value = defport;
-        if (!port.empty()) {
-            unsigned v = 0;
-            for (char c : port) {
-                if (c < '0' || c > '9') { return std::nullopt; }
-                v = v * 10 + (unsigned)(c - '0');
-                if (v > 65535) { return std::nullopt; }
-            }
-            if (v == 0) { return std::nullopt; }
-            value = (uint16_t)v;
-        }
-        return std::pair<std::string, uint16_t>{ std::string(host), value };
-    }
 
     struct ScoreState {
         uint64_t Score = 0;
@@ -936,7 +875,7 @@ namespace fasnet {
                         m_Sock.SendPlain(HandshakeType::Reject, Encode(Text{ reason }));
                     };
                     if (version != ProtocolVersion) {
-                        reject("バージョンが一致しません (サーバー: " + std::to_string(ProtocolVersion) + ", クライアント: " + std::to_string(version) + ")");
+                        reject(VersionMismatch(version));
                     }
                     else {
                         crypto::Key32 clientnonce{}, clientpub{};
