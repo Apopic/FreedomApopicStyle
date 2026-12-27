@@ -276,13 +276,25 @@ void Game::HandleOnlineMessage(const fasnet::Connection::Message& msg) {
     case Msg::Welcome: {
         fasnet::Welcome welcome;
         if (fasnet::Decode(msg.Payload, welcome)) {
+            // 参加した後にもう一度届くのは、サーバーがポートを自動で開けて接続先が変わった時。選んでいた接続先を保つ
+            const bool again = IsMulti;
+            auto isexternal = [](const fasnet::AddressEntry& a) { return a.Label.starts_with("外部"); };
+            const bool hadexternal = std::ranges::any_of(Online.Addresses, isexternal);
+            std::string shown = "LAN";      // 初めは LAN のものを優先して表示する
+            if (again && Online.AddressIndex >= 0 && Online.AddressIndex < (int)Online.Addresses.size()) {
+                const auto& a = Online.Addresses[Online.AddressIndex];
+                shown = a.Label.starts_with("LAN") ? a.Text() : a.Label;
+            }
             Online.MyId = welcome.PlayerId;
-            Online.Status.clear();
-            // 招待用の接続先。LAN のものを優先して表示する
+            if (!again) { Online.Status.clear(); }
             Online.Addresses = std::move(welcome.Addresses);
             Online.AddressIndex = 0;
             for (size_t i = 0; i < Online.Addresses.size(); ++i) {
-                if (Online.Addresses[i].Label.starts_with("LAN")) { Online.AddressIndex = (int)i; break; }
+                if (Online.Addresses[i].Label.starts_with(shown) || Online.Addresses[i].Text() == shown) { Online.AddressIndex = (int)i; break; }
+            }
+            if (again && !hadexternal && std::ranges::any_of(Online.Addresses, isexternal)) {
+                Online.Notice = "インターネットからも参加できるようになりました (接続先を「外部」に切り替えて伝えてください)";
+                Online.NoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(8);
             }
             IsMulti = true;
         }

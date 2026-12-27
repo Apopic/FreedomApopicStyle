@@ -1,7 +1,7 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
-    <!-- stb・dr_libs・zlib (と SDL 版の SDL3・SDL3_ttf・SDL3_image)。vcpkg の x64-windows-static。/MT に合わせた静的リンク -->
+    <!-- stb・dr_libs・zlib・miniupnpc (サーバーのポートの自動開放) (と SDL 版の SDL3・SDL3_ttf・SDL3_image)。vcpkg の x64-windows-static。/MT に合わせた静的リンク -->
     <FasSdl3 Condition="'$(FasSdl3)' == ''">C:\vcpkg\installed\x64-windows-static</FasSdl3>
     <FasSocketHeaders Condition="'$(FasSocketHeaders)' == ''">C:\Socket_h-main\include</FasSocketHeaders>
     <FasJsonHeaders Condition="'$(FasJsonHeaders)' == ''">C:\json\include</FasJsonHeaders>

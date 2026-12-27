@@ -3,6 +3,7 @@
 // 画面 (Main.cpp) と自動テスト (UnitTests) の両方から使う。Run() を専用のスレッドで呼び、Stop() で止める。
 #include "../Library/Net.hpp"
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <format>
@@ -31,10 +32,28 @@ namespace fasserver {
         std::optional<Clock::time_point> CloseAt;   // Reject 送信後、この時刻に切断する
     };
 
+    // ルーターのポートを開け閉めするもの (実体は Upnp.hpp。自動テストでは差し替える)。専用のスレッドから順に呼ばれる
+    struct PortMapResult {
+        bool Ok = false;
+        std::array<uint8_t, 4> Ip{};        // 外部アドレス
+        uint16_t Port = 0;                  // 外側のポート (ほかの機器が使っている時は、待ち受けポートと違うことがある)
+        std::string Message;
+        bool operator==(const PortMapResult&) const = default;
+    };
+    struct PortMapper {
+        virtual ~PortMapper() = default;
+        virtual PortMapResult Open(uint16_t port, const std::atomic_bool& stop) = 0;    // 開ける。開いていれば期限を延ばす
+        virtual bool Close() = 0;           // 自分で開けた分だけ閉じる (閉じたら true)
+    };
+    enum class PortMapState { Off, Working, Open, Failed };
+
     struct ServerOptions {
         uint16_t Port = DefaultPort;
         std::optional<std::array<uint8_t, 4>> PublicIp;
         bool LoopbackOnly = false;      // この PC からの接続だけを受ける (自動テスト用)
+        std::shared_ptr<PortMapper> Mapper;                         // ポートを自動で開ける時だけ入れる
+        std::chrono::milliseconds RenewInterval = std::chrono::minutes(20);
+        std::chrono::milliseconds MapRetryInterval = std::chrono::minutes(5);   // 開けられなかった時
     };
 
     // 画面表示用の状態 (サーバーのスレッドが書き、画面のスレッドが読む)
@@ -43,6 +62,8 @@ namespace fasserver {
         bool Running = false;
         uint16_t Port = 0;
         bool HasPublic = false;
+        PortMapState PortMap = PortMapState::Off;
+        std::string PortMapMessage;
         std::chrono::seconds Uptime{};
         std::string Room;
         std::vector<AddressEntry> Addresses;
@@ -134,10 +155,18 @@ namespace fasserver {
         // Stop() が呼ばれるまで動く (専用スレッドで呼ぶ)
         void Run() {
             std::vector<Connection::Message> messages;
+            std::thread mapping;
+            if (m_Options.Mapper) {
+                Log("ルーターのポートを自動で開けています (UPnP)");
+                m_PortMap = PortMapState::Working;
+                m_PublishDirty = true;
+                mapping = std::thread([this] { RunPortMapping(); });
+            }
             while (!m_Stop.load()) {
                 // メモリ不足などで失敗しても、サーバーごと落とさずに続ける
                 try {
                     AcceptClients();
+                    ApplyPortMapping();
 
                     for (auto& client : m_Clients) {
                         client.Conn->Poll(messages);
@@ -167,10 +196,21 @@ namespace fasserver {
                 client.Conn->Close();
             }
             m_Clients.clear();
+            if (mapping.joinable()) {
+                mapping.join();
+                if (m_MapClosed) { Log("ルーターのポートを閉じました"); }
+            }
+            m_PortMap = PortMapState::Off;
             Log("サーバーを停止しました");
             Publish(true);
         }
-        void Stop() { m_Stop = true; }
+        void Stop() {
+            {
+                std::lock_guard lock(m_MapMutex);
+                m_Stop = true;
+            }
+            m_MapCv.notify_all();
+        }
 
         Snapshot GetSnapshot() const {
             std::lock_guard lock(m_SnapshotMutex);
@@ -192,15 +232,59 @@ namespace fasserver {
         void BuildAddresses() {
             m_Addresses.clear();
             auto add = [&](const char* label, const std::array<uint8_t, 4>& ip) {
-                m_Addresses.push_back({ label, IpText(ip), m_Options.Port });
+                if (m_Addresses.size() < MaxAddresses - 1) { m_Addresses.push_back({ label, IpText(ip), m_Options.Port }); }
             };
             if (m_Options.PublicIp) {
                 add("外部", *m_Options.PublicIp);
             }
+            else if (m_Mapped.Ok) {
+                m_Addresses.push_back({ "外部", IpText(m_Mapped.Ip), m_Mapped.Port });
+            }
             for (const auto& ip : LocalAddresses()) {
                 add("LAN", ip);
             }
-            add("この PC", { 127, 0, 0, 1 });
+            m_Addresses.push_back({ "この PC", "127.0.0.1", m_Options.Port });
+        }
+
+        // ------------------------------------------------------------ ポートの自動開放
+
+        // ルーターの返事は数秒かかることがあるので、サーバーとは別のスレッドで動かす
+        void RunPortMapping() {
+            while (!m_Stop.load()) {
+                PortMapResult result;
+                try { result = m_Options.Mapper->Open(m_Options.Port, m_Stop); }
+                catch (const std::exception& e) { result = {}; result.Message = e.what(); }
+                const bool ok = result.Ok;
+                std::unique_lock lock(m_MapMutex);
+                m_MapResult = std::move(result);
+                m_MapCv.wait_for(lock, ok ? m_Options.RenewInterval : m_Options.MapRetryInterval, [this] { return m_Stop.load(); });
+            }
+            try { m_MapClosed = m_Options.Mapper->Close(); } catch (...) {}
+        }
+
+        void ApplyPortMapping() {
+            std::optional<PortMapResult> result;
+            {
+                std::lock_guard lock(m_MapMutex);
+                result.swap(m_MapResult);
+            }
+            if (!result) { return; }
+            const bool changed = result->Ok != m_Mapped.Ok || result->Ip != m_Mapped.Ip || result->Port != m_Mapped.Port;
+            const bool first = m_PortMap == PortMapState::Working;
+            const bool sametext = result->Message == m_Mapped.Message;
+            m_Mapped = std::move(*result);
+            m_PortMap = m_Mapped.Ok ? PortMapState::Open : PortMapState::Failed;
+            m_PublishDirty = true;
+            if (first || changed || (!m_Mapped.Ok && !sametext)) {      // 延長のたびに同じことを書かない
+                Log(m_Mapped.Ok ? std::format("{}: {}:{}", m_Mapped.Message, IpText(m_Mapped.Ip), m_Mapped.Port)
+                    : "ポートの自動開放: " + m_Mapped.Message);
+            }
+            if (!changed) { return; }
+            BuildAddresses();
+            // 先に参加している人 (ホストなど) の招待用の接続先も更新する
+            for (auto& client : m_Clients) {
+                if (client.Id != 0 && !client.CloseAt) { client.Conn->Send(Msg::Welcome, MakeWelcome(client.Id)); }
+            }
         }
 
         // ------------------------------------------------------------ 接続管理
@@ -668,7 +752,9 @@ namespace fasserver {
             Snapshot snap;
             snap.Running = !stopped;
             snap.Port = m_Options.Port;
-            snap.HasPublic = m_Options.PublicIp.has_value();
+            snap.HasPublic = m_Options.PublicIp.has_value() || m_Mapped.Ok;
+            snap.PortMap = m_PortMap;
+            snap.PortMapMessage = m_Mapped.Message;
             snap.Uptime = std::chrono::floor<std::chrono::seconds>(now - m_StartedAt);
             snap.Room = PhaseName(m_Room.Phase);
             if (m_Room.Phase != RoomPhase::Lobby) {
@@ -704,6 +790,13 @@ namespace fasserver {
         uint32_t m_NextSerial = 1;
         bool m_Dirty = false;
         std::atomic_bool m_Stop = false;
+
+        std::mutex m_MapMutex;              // m_MapResult と、ポートの自動開放のスレッドを止める合図
+        std::condition_variable m_MapCv;
+        std::optional<PortMapResult> m_MapResult;
+        bool m_MapClosed = false;           // スレッドの終了後に読む
+        PortMapResult m_Mapped;             // ここから下はサーバーのスレッドだけが使う
+        PortMapState m_PortMap = PortMapState::Off;
 
         std::mutex m_WakeMutex;             // 受信スレッドがサーバーのスレッドを起こす
         std::condition_variable m_WakeCv;

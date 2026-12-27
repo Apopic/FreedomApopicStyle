@@ -1,9 +1,10 @@
 ﻿// FreedomApopicStyle MultiServer
 // 1 ルーム (最大 4 人) を管理するオンラインプレイ用サーバー (GUI)。
 //
-// 使い方: FreedomApopicStyleServer.exe [ポート番号] [--public <IPv4 アドレス>] [--autostart] [--minimized] [--parent <プロセス ID>]
+// 使い方: FreedomApopicStyleServer.exe [ポート番号] [--public <IPv4 アドレス>] [--upnp | --no-upnp] [--autostart] [--minimized] [--parent <プロセス ID>]
 //   ポート番号   : 待ち受けポート (省略時は前回の設定)
 //   --public     : 外部 (インターネット) から参加してもらう時のアドレス (接続先の一覧に表示する)
+//   --upnp       : ルーターのポートを自動で開ける (省略時は前回の設定。初めは開ける)。--no-upnp で開けない
 //   --autostart  : 起動と同時に待ち受けを開始する
 //   --minimized  : 最小化して起動する
 //   --parent     : 指定したプロセス (ゲーム本体) が終了し、ルームが空になったら自動で終了する
@@ -12,6 +13,7 @@
 // 通信はすべて暗号化され (Library/Net.hpp)、配布される譜面・音源はメモリ上だけで扱いディスクには書き込まない。
 
 #include "Server.hpp"
+#include "Upnp.hpp"
 #include "resource.h"
 #include <deque>
 #include <format>
@@ -56,7 +58,7 @@ namespace {
 
     enum ControlId : int {
         IdPort = 100, IdPublic, IdStartStop, IdCodes, IdCopy, IdPlayers, IdLogs, IdStatus,
-        IdLabelPort, IdLabelPublic, IdLabelCodes, IdLabelPlayers, IdLabelLogs, IdHint,
+        IdLabelPort, IdLabelPublic, IdLabelCodes, IdLabelPlayers, IdLabelLogs, IdHint, IdUpnp,
     };
     constexpr UINT_PTR RefreshTimer = 1;
 
@@ -139,7 +141,8 @@ namespace {
         place(IdLabelPort, x, y + Scale(4), Scale(48), h); x += Scale(50);
         place(IdPort, x, y, Scale(70), h); x += Scale(80);
         place(IdLabelPublic, x, y + Scale(4), Scale(80), h); x += Scale(82);
-        place(IdPublic, x, y, Scale(130), h); x += Scale(140);
+        place(IdPublic, x, y, Scale(130), h); x += Scale(142);
+        place(IdUpnp, x, y, Scale(220), h); x += Scale(226);
         place(IdStartStop, std::max<int>(x, (int)rc.right - m - Scale(100)), y, Scale(100), h);
         y += h + gap;
         place(IdStatus, m, y, w, h);
@@ -165,9 +168,12 @@ namespace {
         place(IdLogs, m, y, w, std::max<int>(rc.bottom - m - y, Scale(60)));
     }
 
+    bool UpnpChecked() { return SendMessageW(Ctrl(IdUpnp), BM_GETCHECK, 0, 0) == BST_CHECKED; }
+
     void SaveSettings() {
         WritePrivateProfileStringW(L"Server", L"Port", GetText(IdPort).c_str(), g.IniPath.c_str());
         WritePrivateProfileStringW(L"Server", L"Public", GetText(IdPublic).c_str(), g.IniPath.c_str());
+        WritePrivateProfileStringW(L"Server", L"Upnp", UpnpChecked() ? L"1" : L"0", g.IniPath.c_str());
     }
 
     bool IsRunning() { return g.Srv != nullptr; }
@@ -197,6 +203,8 @@ namespace {
                 return;
             }
         }
+        // 外部アドレスを入れた時は、手動で開放済みとみなす
+        if (!options.PublicIp && UpnpChecked()) { options.Mapper = std::make_shared<UpnpPortMapper>(); }
         auto server = std::make_unique<Server>(options);
         std::string error;
         if (!server->Start(error)) {
@@ -207,6 +215,22 @@ namespace {
         SaveSettings();
         g.Srv = std::move(server);
         g.Thread = std::thread([srv = g.Srv.get()] { srv->Run(); });
+    }
+
+    std::wstring HintText(bool running) {
+        if (!running) { return L"「開始」すると、参加する人に伝える接続先が表示されます"; }
+        switch (g.Shown.PortMap) {
+        case PortMapState::Working:
+            return L"ルーターのポートを自動で開けています… (LAN からはもう参加できます)";
+        case PortMapState::Failed:
+            return L"自動で開けられません: " + Widen(g.Shown.PortMapMessage);
+        case PortMapState::Open:
+            return L"インターネットから参加する人には「外部」、同じ LAN の人には「LAN」の接続先を伝えてください";
+        default:
+            return g.Shown.HasPublic
+                ? L"接続先を選んで「コピー」し、参加する人に伝えてください (ゲームのオンライン画面で入力します)"
+                : L"インターネットから参加してもらう時は、「ポートを自動で開ける」を選ぶか、手動で開放して外部アドレスを入れてください";
+        }
     }
 
     void Refresh() {
@@ -246,12 +270,9 @@ namespace {
             status = L"停止中  (「開始」で待ち受けを始めます)";
         }
         SetText(IdStatus, status);
-        SetText(IdHint, Clock::now() < g.NoticeUntil ? g.Notice
-            : running && !g.Shown.HasPublic
-            ? L"インターネットから参加してもらう時は、ルーターでポートを開放して外部アドレスを入れてください"
-            : L"接続先を選んで「コピー」し、参加する人に伝えてください (ゲームのオンライン画面で入力します)");
+        SetText(IdHint, Clock::now() < g.NoticeUntil ? g.Notice : HintText(running));
         SetText(IdStartStop, running ? L"停止" : L"開始");
-        for (int id : { IdPort, IdPublic }) {
+        for (int id : { IdPort, IdPublic, IdUpnp }) {
             EnableWindow(Ctrl(id), !running);
         }
         EnableWindow(Ctrl(IdCopy), running && !g.Shown.Addresses.empty());
@@ -311,6 +332,7 @@ namespace {
             make(L"EDIT", L"", WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL, IdPort, WS_EX_CLIENTEDGE);
             make(L"STATIC", L"外部アドレス", 0, IdLabelPublic);
             make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, IdPublic, WS_EX_CLIENTEDGE);
+            make(L"BUTTON", L"ポートを自動で開ける (UPnP)", WS_TABSTOP | BS_AUTOCHECKBOX, IdUpnp);
             make(L"BUTTON", L"開始", WS_TABSTOP | BS_PUSHBUTTON, IdStartStop);
             make(L"STATIC", L"", SS_ENDELLIPSIS, IdStatus);
             make(L"STATIC", L"", SS_ENDELLIPSIS, IdHint);
@@ -403,6 +425,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     std::wstring port = buf;
     GetPrivateProfileStringW(L"Server", L"Public", L"", buf, 256, g.IniPath.c_str());
     std::wstring publicip = buf;
+    bool upnp = GetPrivateProfileIntW(L"Server", L"Upnp", 1, g.IniPath.c_str()) != 0;
     bool autostart = false, minimized = false;
 
     int argc = 0;
@@ -410,6 +433,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
     for (int i = 1; argv != nullptr && i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--public" && i + 1 < argc) { publicip = argv[++i]; }
+        else if (arg == L"--upnp") { upnp = true; }
+        else if (arg == L"--no-upnp") { upnp = false; }
         else if (arg == L"--autostart") { autostart = true; }
         else if (arg == L"--minimized") { minimized = true; }
         else if (arg == L"--parent" && i + 1 < argc) {
@@ -441,6 +466,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR, int show) {
 
     SetWindowTextW(Ctrl(IdPort), port.c_str());
     SetWindowTextW(Ctrl(IdPublic), publicip.c_str());
+    SendMessageW(Ctrl(IdUpnp), BM_SETCHECK, upnp ? BST_CHECKED : BST_UNCHECKED, 0);
 
     ShowWindow(hwnd, minimized ? SW_SHOWMINNOACTIVE : show);
     UpdateWindow(hwnd);
