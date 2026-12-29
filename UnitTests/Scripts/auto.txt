@@ -1,0 +1,37 @@
+# オート: PC が重くて画面が止まっても、過ぎた音符を見逃しにしない
+wait Title
+goto SongSelect
+wait SongSelect
+loaded
+auto on
+
+# 止まらない時
+select 曲🎵髙한
+course 3
+play
+wait Result
+log 止まらない
+expect good 50
+expect bad 0
+key Esc
+wait SongSelect
+
+# 判定の幅を越えて止まる・2 秒を越えて止まる
+select 曲🎵髙한
+course 3
+play
+playing 4000
+stall 400
+playing 6000
+stall 2600
+playing 10000
+stall 300
+stall 300
+wait Result
+log 止まった
+expect good 50
+expect bad 0
+key Esc
+wait SongSelect
+
+expect noproblem

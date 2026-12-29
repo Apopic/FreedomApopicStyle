@@ -13,6 +13,8 @@
 //   play                   選んだ譜面の演奏を始める
 //   hit on|off             演奏中、人が叩いたように打鍵する (少しずれる・たまに外す。種は固定)
 //   auto on|off            オートプレイ
+//   jiro on|off            次郎形式
+//   stall <ミリ秒>         画面をその時間だけ止める (PC が重くて止まった時と同じ)
 //   seek <ミリ秒>          リプレイの再生をその時刻へ移動する
 //   copy <元> <先>         ファイルを写す (元は台本のフォルダから、先はゲームのフォルダから)
 //   answer yes|no|cancel   取り込みで同じ名前があった時の答え (上書き・残す・やめる)
@@ -31,6 +33,7 @@
 //   expect noproblem                 お知らせ (ReportProblem) が出ていない
 //   expect file|nofile <パス>        そのファイルがある・ない (ゲームのフォルダから)
 //   expect bad <数>                  直前の演奏の不可の数
+//   expect good <数>                 直前の演奏の良の数
 //   expect same                      リプレイの結果が、記録した時と同じ
 //   expect time <から> <まで>        今の譜面の時刻 (ミリ秒)
 //   expect sounding on|off           曲が鳴っている (鳴っていれば、譜面とのずれが 60ms 未満)
@@ -274,6 +277,8 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
     if (op == "answer") { Script.ImportAnswer = a == "yes" ? IDYES : a == "no" ? IDNO : IDCANCEL; return true; }
     if (op == "seek") { ReplaySeek(svtov<double>(a)); return true; }
     if (op == "auto") { Config.AutoPlay = a == "on"; return true; }
+    if (op == "jiro") { Config.JiroChartMode = a == "on"; return true; }
+    if (op == "stall") { std::this_thread::sleep_for(std::chrono::milliseconds(svtov<int>(a))); return true; }
     if (op == "hit") { Script.Hit = a == "on"; Script.PlannedSong = SIZE_MAX; return true; }
     if (op == "playing") { return settled(Scene::Playing) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > svtov<double>(a); }
     if (op == "dan") { return settled(Scene::Playing) && Dan.Active && (int)Dan.SongIndex == svtov<int>(a) && Chart.NowTime.IsRunning() && ChartNowTime(1000) > 300; }
@@ -518,6 +523,10 @@ bool Game::ScriptLine(const std::string& line, double elapsed) {
         else if (a == "bad") {
             const uint64_t bad = Chart.Judge.empty() ? 0 : Chart.Judge[0].Bad;
             check(bad == (uint64_t)svtov<int>(b), "不可 " + std::to_string(bad));
+        }
+        else if (a == "good") {
+            const uint64_t good = Chart.Judge.empty() ? 0 : Chart.Judge[0].Good;
+            check(good == (uint64_t)svtov<int>(b), "良 " + std::to_string(good));
         }
         else if (a == "same") {
             const auto& h = Replay.Source.Info;

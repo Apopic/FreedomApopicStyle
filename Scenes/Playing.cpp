@@ -143,7 +143,11 @@ void Game::PlayingProc() {
     // リプレイは、記録した時の判定と同じ時刻で判定する (曲の開始だけは今の時刻に合わせる)
     const double ClockTime = ChartNowTime(1000) + Training.Offset;
     const double NowTime = Replay.Step ? *Replay.Step : ClockTime;
-    Chart.UpdateScanStart(NowTime, Config.JudgeBad);
+    // オート: 画面がしばらく止まった時は、その間に過ぎた音符も今のフレームで叩く (見逃しにしない)。
+    // 止まっている間 (小節の移動など) に過ぎた音符は叩かないように、フレームの初めに動いていたかで決める
+    const bool AutoHits = Config.AutoPlay && Chart.NowTime.IsRunning();
+    const double ScanWindow = Config.JudgeBad + (AutoHits && std::isfinite(Chart.ScanTime) ? std::max(0.0, NowTime - Chart.ScanTime) : 0.0);
+    Chart.UpdateScanStart(NowTime, ScanWindow);
 #ifndef __ANDROID__
     const int64_t NowTick = RawKeyboard::Now();
     bool SkipKeyEvents = false;
@@ -599,7 +603,7 @@ void Game::PlayingProc() {
         JiroPassNotes(NowTime);
     }
 
-    for (auto&& data : Chart.JudgementNotes(NowTime, Config.JudgeBad)) {
+    for (auto&& data : Chart.JudgementNotes(NowTime, ScanWindow)) {
 
         bool NoteBranch = data.IsBranch == Chart.NowBranchFlag || data.IsBranch == BranchType::Null;
         bool HitFlag = data.AbsTime < NowTime;
@@ -631,6 +635,7 @@ void Game::PlayingProc() {
         }
 
         if (!data.HitFlag &&
+            !AutoHits &&
             !Config.JiroChartMode &&       // 次郎形式の見逃しは JiroPassNotes で書かれた順に判定する
             (data.NoteType >= '1' && data.NoteType <= '4') &&
             data.BigNoteTime == 0 &&
@@ -669,7 +674,7 @@ void Game::PlayingProc() {
             NoteData* BalloonData = nullptr;
             bool NextImage = false;
 
-            for (auto&& data : Chart.JudgementNotes(NowTime, Config.JudgeBad)) {
+            for (auto&& data : Chart.JudgementNotes(NowTime, ScanWindow)) {
 
                 bool NoteBranch = data.IsBranch == Chart.NowBranchFlag || data.IsBranch == BranchType::Null;
                 bool HitFlag = data.AbsTime < NowTime;

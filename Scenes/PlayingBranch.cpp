@@ -115,8 +115,9 @@ void Game::JiroPassNotes(double now) {
         if (!Config.AutoPlay) {
             Chart.Judge[0].Hit(JudgeType::Bad, 0, '\0');
             HitAction(HitType::Empty);
+            n.HitFlag = true;       // 種類は残すので、見逃した音符はそのまま流れていく
         }
-        n.HitFlag = true;       // 種類は残すので、見逃した音符はそのまま流れていく
+        // オートは、画面が止まって過ぎた音符もこの後で叩くので、見逃しの印を付けない
     }
     ++cur;
 }

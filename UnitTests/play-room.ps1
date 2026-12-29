@@ -1,6 +1,7 @@
 ﻿# 部屋コードの確認: ゲームを 2 つ同時に動かし、片方が部屋を作り、もう片方が部屋コードで入って 1 曲演奏する
 # 本物の Epic Online Services につなぐので、インターネットが要る (送るのは匿名の ID だけ)。play.bat には含めない
 #   powershell -ExecutionPolicy Bypass -File UnitTests\play-room.ps1 -Game <exe> [-Relay] [-Keep]
+# 初めて動かす時だけ、Windows のファイアウォールがホストと参加者の分の許可を求める (%TEMP%\fas-room で動かす)
 # -Relay: 直接つながず、Epic の中継サーバーを必ず通す
 param([string]$Game, [int]$Seconds = 240, [switch]$Relay, [switch]$Keep)
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,12 @@ function New-RoomFolder([string]$root, [bool]$songs, [string]$name) {
 }
 
 $failed = 0
-$base = Join-Path ([IO.Path]::GetTempPath()) ('fas-room-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+# いつも同じ場所で動かす: 場所が変わると、Windows のファイアウォールが毎回新しいアプリとして許可を求める
+$base = Join-Path ([IO.Path]::GetTempPath()) 'fas-room'
+$only = New-Object Threading.Mutex($false, 'FasRoomTest')
+try { $mine = $only.WaitOne(0) } catch [Threading.AbandonedMutexException] { $mine = $true }
+if (-not $mine) { Write-Output 'Another room test is running.'; exit 2 }
+if (Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force }     # 前の -Keep の残り
 $until = (Get-Date).AddSeconds($Seconds)
 $running = @()
 try {
