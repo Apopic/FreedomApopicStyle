@@ -9,9 +9,9 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not (Test-Path -LiteralPath $Game)) { Write-Output "The game was not found: $Game"; exit 2 }
 $Game = (Resolve-Path -LiteralPath $Game).Path
 $dir = Split-Path $Game
-$sdk = Join-Path $dir 'EOSSDK-Win64-Shipping.dll'
+$sdk = Join-Path $dir 'dll'
 $skin = @("$dir\Skins\Default", "$here\..\x64\Release\FreedomApopicStyle\Skins\Default") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-if (-not $skin -or -not (Test-Path -LiteralPath $sdk)) { Write-Output 'The Default skin or EOSSDK-Win64-Shipping.dll was not found.'; exit 2 }
+if (-not $skin -or -not (Test-Path -LiteralPath (Join-Path $sdk 'EOSSDK-Win64-Shipping.dll'))) { Write-Output 'The Default skin or dll\EOSSDK-Win64-Shipping.dll was not found.'; exit 2 }
 
 Add-Type @'
 using System; using System.Runtime.InteropServices; using System.Text;
@@ -50,7 +50,8 @@ public static class FasDesk {
 # ホストだけが曲を持つ (参加者には、ホストから送られた譜面と音源で演奏してもらう)
 function New-RoomFolder([string]$root, [bool]$songs, [string]$name) {
     New-Item -ItemType Directory -Force -Path (Join-Path $root 'Skins'), (Join-Path $root 'Songs') | Out-Null
-    Copy-Item -LiteralPath $Game, $sdk -Destination $root
+    Copy-Item -LiteralPath $Game -Destination $root
+    Copy-Item -LiteralPath $sdk -Destination (Join-Path $root 'dll') -Recurse
     Copy-Item -LiteralPath $skin -Destination (Join-Path $root 'Skins\Default') -Recurse
     if ($songs) {
         $utf8 = New-Object System.Text.UTF8Encoding($true)

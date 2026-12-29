@@ -47,7 +47,7 @@ std::string Game::OnlineUnavailable() {
 #ifdef __ANDROID__
     return "Android 版では、まだオンラインで遊べません";
 #else
-    return fasnet::RelayRoom::Available() ? std::string() : "オンラインで遊べません (EOSSDK-Win64-Shipping.dll がゲームと同じフォルダにあるか確かめてください)";
+    return fasnet::RelayRoom::Available() ? std::string() : "オンラインで遊べません (ゲームのフォルダの dll に EOSSDK-Win64-Shipping.dll があるか確かめてください)";
 #endif
 }
 

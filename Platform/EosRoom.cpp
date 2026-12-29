@@ -19,7 +19,7 @@ namespace fasnet {
     namespace {
         using Clock = std::chrono::steady_clock;
         using Phase = RelayStatus::Phase;
-        constexpr wchar_t DllName[] = L"EOSSDK-Win64-Shipping.dll";
+        constexpr wchar_t DllName[] = L"dll\\EOSSDK-Win64-Shipping.dll";        // ゲームのフォルダから。EOS が使う Microsoft のランタイムも同じ所に置く
 
         std::wstring DllPath() {
             std::wstring path(1024, L'\0');
@@ -166,8 +166,8 @@ namespace fasnet {
         bool CreatePlatform() {
             if (Platform != nullptr) { return true; }
             static bool initialized = false;            // EOS_Initialize はプロセスで 1 回だけ
-            if (LoadLibraryW(DllPath().c_str()) == nullptr) {
-                Fail("EOSSDK-Win64-Shipping.dll を読み込めません (Microsoft Visual C++ 再頒布可能パッケージ (x64) を入れると直ることがあります)");
+            if (LoadLibraryExW(DllPath().c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) == nullptr) {
+                Fail("dll フォルダの EOSSDK-Win64-Shipping.dll を読み込めません (Microsoft Visual C++ 再頒布可能パッケージ (x64) を入れると直ることがあります)");
                 return false;
             }
             if (!initialized) {

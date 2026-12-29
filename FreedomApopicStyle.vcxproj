@@ -259,7 +259,7 @@
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
   <Target Name="InstallEosSdk" AfterTargets="Build" Condition="'$(FasUseEos)'=='true'">
-    <Copy SourceFiles="$(FasEos)\SDK\Bin\EOSSDK-Win64-Shipping.dll" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(FasEos)\SDK\Bin\EOSSDK-Win64-Shipping.dll" DestinationFolder="$(TargetDir)dll" SkipUnchangedFiles="true" />
   </Target>
   <Target Name="InstallPauseSkin" AfterTargets="Build">
     <ItemGroup>

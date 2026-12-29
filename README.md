@@ -185,7 +185,7 @@
 - 部屋を作った人がゲームを終了するか待機室を出ると、部屋は閉じます (ホストを譲った後も同じです)
 - 中継を通ると、相手のスコアなどが少し遅れて見えることがあります。自分の判定には影響しません
 - UDP の通信ができて、PC の時計が合っている必要があります
-- 「オンラインで遊べません」と出る時は、ゲームと同じフォルダに `EOSSDK-Win64-Shipping.dll` があるか確かめてください。DLL があるのに読み込めない時は、Microsoft Visual C++ 再頒布可能パッケージ (x64) を入れてください
+- 「オンラインで遊べません」と出る時は、ゲームのフォルダの `dll` に `EOSSDK-Win64-Shipping.dll` があるか確かめてください。DLL があるのに読み込めない時は、Microsoft Visual C++ 再頒布可能パッケージ (x64) を入れてください
 - 部屋コードの機能は、Epic Online Services を含めて現状のまま提供します。Epic Games は、この機能について保証をせず、責任を負いません
 
 ## Discord
@@ -374,6 +374,6 @@ SDK が無くてもビルドできます (オンラインが使えないだけ�
 3. `dependencies/EOS/credentials.txt` に、自分の製品の値を `名前=値` で 1 行ずつ書く (`ProductId` / `SandboxId` / `DeploymentId` / `ClientId` / `ClientSecret`)
 
 `dependencies` は git に入りません。`credentials.txt` の値はゲームの exe に埋め込まれます。値を公開の場所に置かないでください。
-配布する時は、`EOSSDK-Win64-Shipping.dll` と SDK の `ThirdPartySoftwareNotice.txt` を付けてください。
+配布する時は、`dll` フォルダに `EOSSDK-Win64-Shipping.dll` と Microsoft のランタイム (`msvcp140.dll`・`vcruntime140.dll`・`vcruntime140_1.dll`) を入れ、SDK の `ThirdPartySoftwareNotice.txt` も付けてください。
 
 Epic Online Services は Epic Games, Inc. のサービスです。このゲームは Epic Games が作ったものでも、承認・後援しているものでもありません。
